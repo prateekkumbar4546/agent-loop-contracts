@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "agent-loop-contracts: contracts for agent loops"
+abstract: >-
+  A dependency free Python library that grades every agent step against
+  preconditions, postconditions, invariants, and trajectory contracts,
+  governs step, token, cost, wall time, and per-tool budgets before spend
+  is charged, rolls back to a verified checkpoint on violation, compiles
+  failure traces into regression eval cases, and diffs agent trajectories.
+type: software
+authors:
+  - name: "agent-loop-contracts contributors"
+version: 0.1.0
+date-released: 2026-12-24
+license: MIT
+keywords:
+  - agents
+  - llm
+  - evals
+  - contracts
+  - guardrails
+  - reliability
