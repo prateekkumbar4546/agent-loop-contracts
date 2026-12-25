@@ -2,8 +2,9 @@
 
 Contracts for agent loops. Grade every step, govern the budget before
 spend happens, roll back to a verified checkpoint when a contract fails,
-compile failure traces into regression evals, and diff trajectories
-before you ship a change.
+compile failure traces into regression evals, shrink a failing trace
+to a minimal counterexample, and diff trajectories before you ship a
+change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -210,6 +211,50 @@ step, token, and cost deltas, violation changes, and tool sequence
 similarity. Use it to review a prompt or model change the way you would
 review a code diff.
 
+### Counterexample minimisation
+
+A long failing trace is hard to debug and makes a bloated eval. The
+minimiser shrinks one to the smallest reproducer it can find:
+
+```python
+from agent_loop_contracts import (
+    compile_minimized, minimize_counterexample,
+)
+
+small = minimize_counterexample(result, contracts, trajectory_contracts)
+print(small.summary())
+case = compile_minimized(small)   # one small regression eval case
+```
+
+Two passes. Step removal (delta debugging style chunk removal, then
+greedy single step removal) drops every step the failure does not
+need. State shrinking then removes keys from the violating step and
+simplifies values, whenever the failure still reproduces.
+
+Reproduction means the same failure, not just the same contract name:
+contract, phase, and message template must match, with numbers in the
+message normalised so a shrunk value still counts. Deleting the
+balance key does not count as reproducing a negative balance failure.
+
+The result is verified 1-minimal for step removal and state key
+removal: removing any single surviving step or key makes the failure
+stop reproducing. That is a local minimum, not a proof that no
+smaller reproducer exists. Minimisation grades the recorded states
+and never re-runs your step function, so it is deterministic and
+cannot repeat a side effect. The trade-off is that a shrunk state is
+a grading reproducer, not a claim that the loop would reach that
+state from the initial state. Pass `contract_name` to minimise for
+one rule when a trace broke several, and `max_evaluations` to cap the
+grading work; a result that ran out of budget says so through
+`one_minimal` being false instead of claiming a proof it did not
+finish. `evaluate_minimizer` runs the minimiser over labelled cases
+and reports totals, counting failures instead of dropping them.
+
+In the test suite scenario, a 21 step trace with one bad refund
+shrinks to the single violating step, with the state cut down to the
+negative balance. Your traces will differ; the summary line reports
+what actually happened on yours.
+
 ## CLI
 
 ```bash
@@ -272,7 +317,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-104 tests, standard library only, no network.
+129 tests, standard library only, no network.
 
 ## Roadmap
 

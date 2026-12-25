@@ -3,7 +3,8 @@
 Grade every step against preconditions, postconditions, and invariants.
 Govern the budget before spend happens. Roll back to a verified
 checkpoint when a contract fails. Compile failure traces into regression
-eval cases. Diff trajectories before shipping a change.
+eval cases. Shrink a failing trace to a 1-minimal counterexample.
+Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -45,6 +46,12 @@ from .contracts import (
     value_in_range,
 )
 from .diff import TrajectoryDiff, diff_trajectories
+from .minimize import (
+    MinimizationResult,
+    compile_minimized,
+    evaluate_minimizer,
+    minimize_counterexample,
+)
 from .runtime import (
     LoopConfig,
     LoopRunner,
@@ -54,7 +61,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
@@ -66,6 +73,7 @@ __all__ = [
     "EvalResult",
     "LoopConfig",
     "LoopRunner",
+    "MinimizationResult",
     "RunResult",
     "StepOutcome",
     "StepRecord",
@@ -74,13 +82,16 @@ __all__ = [
     "Violation",
     "check_contracts",
     "check_trajectory",
+    "compile_minimized",
     "compile_suite",
     "compile_trace",
     "diff_trajectories",
+    "evaluate_minimizer",
     "final_state_has",
     "invariant",
     "load_suite",
     "matches",
+    "minimize_counterexample",
     "max_steps",
     "monotonic",
     "never_tool_after",

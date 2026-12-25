@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0, 2026-12-24
+
+Counterexample minimisation.
+
+- `minimize_counterexample` shrinks a failing trace to a verified
+  1-minimal reproducer: delta debugging style step removal, then
+  state key removal and value simplification on the violating step.
+- Reproduction requires the same failure signature (contract, phase,
+  message template with numbers normalised), so deleting the failing
+  key does not count as reproducing the original bug.
+- `compile_minimized` turns the shrunk trace into one small
+  regression eval case. `evaluate_minimizer` reports totals over
+  labelled cases and counts failures instead of dropping them.
+- Minimisation grades recorded states and never re-runs the step
+  function, so it is deterministic and repeats no side effects.
+- 25 new tests, 129 total.
+
 ## 0.1.0, 2026-12-24
 
 First release.
