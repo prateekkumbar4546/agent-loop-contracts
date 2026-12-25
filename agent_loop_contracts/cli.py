@@ -1,7 +1,7 @@
 """Command line interface.
 
 Commands:
-  demo     run a small contracted loop that fails, rolls back, and repairs
+  demo     run small contracted loops, then report contract coverage
   bench    run the seeded fault benchmark
   compile  compile a trace JSON file into a regression eval suite
   diff     diff two trace JSON files
@@ -17,7 +17,8 @@ from . import __version__
 from .benchmark import format_benchmark, run_benchmark
 from .budget import BudgetLimits
 from .compiler import compile_suite, save_suite
-from .contracts import invariant, non_negative, post, tool_before
+from .contracts import invariant, non_negative, post, tool_before, unchanged
+from .coverage import contract_coverage
 from .diff import diff_trajectories
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -40,6 +41,7 @@ def _demo() -> int:
     )
     print(result.summary())
     print()
+    first_result = result
 
     print("Demo 2: the same failure, with a repair the harness verifies")
     print("-" * 60)
@@ -72,6 +74,21 @@ def _demo() -> int:
     config = LoopConfig(trajectory_contracts=[tool_before("pay", "ship")])
     result = LoopRunner(config).run(ship_first, {"paid": False, "shipped": False})
     print(result.summary())
+    print()
+
+    print("Demo 4: which contracts did the first run actually exercise?")
+    print("-" * 60)
+    report = contract_coverage(
+        [non_negative("balance"), unchanged("account_id")],
+        [first_result],
+        [tool_before("pay", "ship")],
+    )
+    print(report.summary())
+    print()
+    print("unchanged(account_id) is vacuous: no state carries that key,")
+    print("so the rule had nothing to guard. tool_before(pay,ship) is")
+    print("vacuous too: neither tool ran. A contract that never fires")
+    print("is not evidence of safety. See examples/coverage.py.")
     print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")

@@ -3,8 +3,8 @@
 Contracts for agent loops. Grade every step, govern the budget before
 spend happens, roll back to a verified checkpoint when a contract fails,
 compile failure traces into regression evals, shrink a failing trace
-to a minimal counterexample, and diff trajectories before you ship a
-change.
+to a minimal counterexample, report which contracts a suite actually
+exercised, and diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -95,6 +95,7 @@ Or run it straight from a checkout, since there are no dependencies:
 python3 -m agent_loop_contracts demo
 python3 -m agent_loop_contracts bench
 python3 examples/demo.py
+python3 examples/coverage.py
 ```
 
 Requires Python 3.10 or newer.
@@ -255,6 +256,68 @@ shrinks to the single violating step, with the state cut down to the
 negative balance. Your traces will differ; the summary line reports
 what actually happened on yours.
 
+### Contract coverage
+
+A contract that never fires is not evidence of safety. It may guard a
+path the suite never reaches, it may be a tautology, or the runs may
+never have checked it at all. Coverage reporting grades recorded
+traces against your contract set and separates those cases:
+
+```python
+from agent_loop_contracts import contract_coverage, suite_coverage
+
+report = contract_coverage(contracts, [run_a, run_b], trajectory_contracts)
+print(report.summary())
+print(suite_coverage(cases, contracts, trajectory_contracts).summary())
+```
+
+Each contract gets one status:
+
+- `violated`: checked, and failed at least once. It fired.
+- `exercised`: checked, never failed, but a one-step perturbation of a
+  checked input makes it fail. The suite reached states where the
+  contract could bite, and it held.
+- `vacuous`: checked, never failed, and no one-step perturbation of
+  any checked input makes it fail. A ship-before-pay rule in a suite
+  where nothing ships, a step limit of 50 on three step runs, a
+  receipt rule keyed on a flag the state never carries, a tautology.
+- `passed`: checked and never failed, sensitivity unknown because
+  probing was disabled or the probe budget ran out.
+- `never_checked`: the predicate was never invoked, for example a
+  postcondition in runs where the budget governor denied every step
+  before grading.
+
+Perturbation probing is the vacuity test. Checked states are varied
+one key at a time (key removed, boolean flipped, number pushed
+negative or very large, container emptied or grown, unexpected key
+added) and checked trajectory prefixes one record at a time (record
+dropped, duplicated, renamed to another tool the run used, charged a
+huge token count, state perturbed). Grading mirrors the runner and
+never re-runs your step function, so it is deterministic and repeats
+no side effects. Denied and errored steps were never graded past
+their preconditions, so their postconditions do not count as checked.
+
+Read it honestly. Probing shows a contract can fail near the checked
+inputs; it does not prove a guarded rule engaged. A receipt rule
+guarded by a `charged` flag that is present but always false probes
+as exercised, because flipping the flag is a one-key perturbation,
+even though no run ever charged anything. A guard key absent from
+every checked state cannot be flipped, so that case does report
+vacuous. Treat vacuous and never_checked as findings and exercised
+as a floor, not a guarantee. `suite_coverage` covers the other side:
+which contracts an eval suite targets, which it never targets, and
+case names that match no current contract, which means the suite was
+compiled against a rule that has since been renamed or removed.
+
+Seeded example, `python3 examples/coverage.py`: six contracts over a
+broken and a clean run report 2 of 6 exercised or violated (33%),
+with four vacuous for four different reasons (tautology, absent guard
+key, tool that never runs, loose step limit). Over one budget-denied
+run, four of the six are never checked at all. The eval suite
+compiled from the broken run targets 1 of 6 contracts. Those numbers
+are from the seeded scenario in the example, not from a real
+workload; run it on your own traces for numbers that mean anything.
+
 ## CLI
 
 ```bash
@@ -317,11 +380,10 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-129 tests, standard library only, no network.
+156 tests, standard library only, no network.
 
 ## Roadmap
 
-- Contract coverage reporting: which contracts were exercised by a suite.
 - A fuzzer that mutates tool arguments and state to find contract gaps.
 - Optional adapters for popular agent frameworks. The core stays
   dependency free.

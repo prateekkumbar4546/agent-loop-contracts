@@ -4,7 +4,8 @@ Grade every step against preconditions, postconditions, and invariants.
 Govern the budget before spend happens. Roll back to a verified
 checkpoint when a contract fails. Compile failure traces into regression
 eval cases. Shrink a failing trace to a 1-minimal counterexample.
-Diff trajectories before shipping a change.
+Report which contracts a suite actually exercised, and which only
+passed vacuously. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -45,6 +46,13 @@ from .contracts import (
     value_in,
     value_in_range,
 )
+from .coverage import (
+    ContractCoverage,
+    CoverageReport,
+    SuiteCoverageReport,
+    contract_coverage,
+    suite_coverage,
+)
 from .diff import TrajectoryDiff, diff_trajectories
 from .minimize import (
     MinimizationResult,
@@ -61,7 +69,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "__version__",
@@ -69,6 +77,8 @@ __all__ = [
     "BudgetGovernor",
     "BudgetLimits",
     "Contract",
+    "ContractCoverage",
+    "CoverageReport",
     "EvalCase",
     "EvalResult",
     "LoopConfig",
@@ -77,6 +87,7 @@ __all__ = [
     "RunResult",
     "StepOutcome",
     "StepRecord",
+    "SuiteCoverageReport",
     "TrajectoryContract",
     "TrajectoryDiff",
     "Violation",
@@ -85,6 +96,7 @@ __all__ = [
     "compile_minimized",
     "compile_suite",
     "compile_trace",
+    "contract_coverage",
     "diff_trajectories",
     "evaluate_minimizer",
     "final_state_has",
@@ -105,6 +117,7 @@ __all__ = [
     "run_loop",
     "run_suite",
     "save_suite",
+    "suite_coverage",
     "tool_at_most",
     "tool_before",
     "total_tokens_at_most",

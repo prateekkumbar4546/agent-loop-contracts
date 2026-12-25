@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0, 2026-12-25
+
+Contract coverage reporting.
+
+- `contract_coverage` grades recorded traces against a contract set
+  and reports each contract as violated, exercised, passed, vacuous,
+  or never checked, with check, pass, failure, and probe counts and
+  the first failure location.
+- Vacuity is tested by perturbation probing: checked states varied
+  one key at a time, checked trajectory prefixes one record at a
+  time. A contract no perturbation can fail only passed vacuously.
+  Probing limits are documented: a present but always false guard
+  flag probes as exercised, an absent guard key reports vacuous.
+- Grading mirrors the runner and never re-runs the step function.
+  Denied and errored steps do not count their postconditions or
+  trajectory contracts as checked.
+- `suite_coverage` reports which contracts an eval suite targets,
+  which it never targets, and case names matching no current
+  contract.
+- Seeded example in `examples/coverage.py` and a coverage section in
+  the CLI demo. 27 new tests, 156 total.
+
 ## 0.2.0, 2026-12-24
 
 Counterexample minimisation.

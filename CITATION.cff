@@ -6,12 +6,13 @@ abstract: >-
   preconditions, postconditions, invariants, and trajectory contracts,
   governs step, token, cost, wall time, and per-tool budgets before spend
   is charged, rolls back to a verified checkpoint on violation, compiles
-  failure traces into regression eval cases, and diffs agent trajectories.
+  failure traces into regression eval cases, reports contract coverage
+  with vacuity probing, and diffs agent trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.2.0
-date-released: 2026-12-24
+version: 0.3.0
+date-released: 2026-12-25
 license: MIT
 keywords:
   - agents
