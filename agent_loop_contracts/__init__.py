@@ -6,7 +6,9 @@ checkpoint when a contract fails. Compile failure traces into regression
 eval cases. Shrink a failing trace to a 1-minimal counterexample.
 Report which contracts a suite actually exercised, and which only
 passed vacuously. Grade side effects for exactly-once behaviour and
-replay safety. Diff trajectories before shipping a change.
+replay safety. Fuzz seed states and trajectories against a
+forbidden-state oracle to find contract gaps. Diff trajectories
+before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -55,6 +57,16 @@ from .coverage import (
     suite_coverage,
 )
 from .diff import TrajectoryDiff, diff_trajectories
+from .fuzz import (
+    FuzzFinding,
+    FuzzReport,
+    evaluate_fuzzer,
+    fuzz_contracts,
+    fuzz_trajectory,
+    mutate_records,
+    mutate_state,
+    seeded_fuzz_cases,
+)
 from .idempotency import (
     EffectFinding,
     EffectLedger,
@@ -81,7 +93,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "__version__",
@@ -95,6 +107,8 @@ __all__ = [
     "EffectLedger",
     "EvalCase",
     "EvalResult",
+    "FuzzFinding",
+    "FuzzReport",
     "LoopConfig",
     "LoopRunner",
     "MinimizationResult",
@@ -114,14 +128,19 @@ __all__ = [
     "diff_trajectories",
     "effect_fingerprint",
     "effect_ledger",
+    "evaluate_fuzzer",
     "evaluate_idempotency",
     "evaluate_minimizer",
     "exactly_once",
     "final_state_has",
+    "fuzz_contracts",
+    "fuzz_trajectory",
     "idempotent_effects",
     "invariant",
     "load_suite",
     "matches",
+    "mutate_records",
+    "mutate_state",
     "minimize_counterexample",
     "max_steps",
     "monotonic",
@@ -137,6 +156,7 @@ __all__ = [
     "run_loop",
     "run_suite",
     "save_suite",
+    "seeded_fuzz_cases",
     "seeded_idempotency_cases",
     "suite_coverage",
     "tool_at_most",

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0, 2026-12-25
+
+Contract gap fuzzing.
+
+- `fuzz_contracts(contracts, seed_states, forbidden)` mutates seed
+  states and reports each candidate the forbidden-state oracle
+  condemns but every contract accepts: a contract gap with a
+  concrete reproducer. Systematic single mutations run first (key
+  removal, boolean flip, numeric boundaries, string and container
+  variants, type swaps, unexpected key), then seeded random
+  multi-mutations up to the candidate budget. Same seed, same report.
+- `fuzz_trajectory` does the same over record lists: records
+  dropped, duplicated, swapped, renamed, arguments and resulting
+  states mutated, token counts blown up.
+- Findings are shrunk before reporting, keys or records removed and
+  values simplified while the smaller input is still forbidden and
+  still passes, so reproducers are 1-minimal for removal. Distinct
+  shrunk gaps are reported once, up to `max_findings`.
+- Grading mirrors the runner and never re-runs the step function.
+  Warn-severity contracts do not close a gap. An oracle that raises
+  counts as an oracle error, never as a finding. Reports separate
+  blocked forbidden candidates from gaps and say when the budget or
+  the candidate space ran out.
+- Seeded example in `examples/fuzz.py` and a fuzzing section in the
+  CLI demo: 7 planted gaps detected, 0 false positives on 6 clean
+  contract sets, via `seeded_fuzz_cases` and `evaluate_fuzzer`.
+- 26 new tests, 217 total.
+
 ## 0.4.0, 2026-12-25
 
 Exactly-once effect contracts and replay safety.

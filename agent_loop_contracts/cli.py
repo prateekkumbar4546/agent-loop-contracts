@@ -6,6 +6,9 @@ Commands:
   compile  compile a trace JSON file into a regression eval suite
   diff     diff two trace JSON files
   effects  grade a trace for duplicate side effects and replay safety
+
+The demo also fuzzes a seed state against a forbidden-state oracle
+to show a contract gap and its shrunk reproducer.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from .compiler import compile_suite, save_suite
 from .contracts import invariant, non_negative, post, tool_before, unchanged
 from .coverage import contract_coverage
 from .diff import diff_trajectories
+from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -112,6 +116,21 @@ def _demo() -> int:
     print("The second charge never stood. With exactly_once(charge,")
     print("key_aware=True) the same retry passes, because that declares")
     print("the server dedupes by key. See examples/idempotency.py.")
+    print()
+    print("Demo 6: fuzzing finds the rule nobody wrote")
+    print("-" * 60)
+    report = fuzz_contracts(
+        [non_negative("balance")],
+        [{"balance": 50, "paid": True, "shipped": True}],
+        lambda s: bool(s.get("shipped")) and not s.get("paid"),
+        iterations=200,
+    )
+    print(report.summary())
+    print()
+    print("The balance contract never mentions payment or shipping,")
+    print("so shipped-but-unpaid walks straight through it. The oracle")
+    print("names the bad state; the fuzzer finds and shrinks a case")
+    print("your contracts accept. See examples/fuzz.py.")
     print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")

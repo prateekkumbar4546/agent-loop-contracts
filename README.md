@@ -4,8 +4,9 @@ Contracts for agent loops. Grade every step, govern the budget before
 spend happens, roll back to a verified checkpoint when a contract fails,
 compile failure traces into regression evals, shrink a failing trace
 to a minimal counterexample, report which contracts a suite actually
-exercised, grade side effects for exactly-once behaviour, and diff
-trajectories before you ship a change.
+exercised, grade side effects for exactly-once behaviour, fuzz seed
+states and trajectories for contract gaps, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -98,6 +99,7 @@ python3 -m agent_loop_contracts bench
 python3 examples/demo.py
 python3 examples/coverage.py
 python3 examples/idempotency.py
+python3 examples/fuzz.py
 ```
 
 Requires Python 3.10 or newer.
@@ -391,6 +393,59 @@ with 0 false positives on 8 clean cases. Synthetic records, planted
 faults. They show the checker catches the classes it was built for,
 not how often real runs duplicate an effect.
 
+### Contract gap fuzzing
+
+Coverage asks whether a contract can fail near the inputs a suite
+produced. Fuzzing asks the harder question: is there an input that
+should never be accepted, and that every contract accepts anyway?
+You supply the missing half, an oracle naming the bad states:
+
+```python
+from agent_loop_contracts import fuzz_contracts, non_negative
+
+report = fuzz_contracts(
+    [non_negative("balance")],
+    [{"balance": 50, "paid": True, "shipped": True}],
+    forbidden=lambda s: bool(s.get("shipped")) and not s.get("paid"),
+    iterations=2000,
+)
+print(report.summary())
+```
+
+Two deterministic phases. Systematic: every single mutation of every
+seed (key removed, boolean flipped, number pushed to a boundary,
+string emptied, container emptied or grown, value replaced by None
+or another type, unexpected key added). Random: seeded
+multi-mutations, one to three chained, until the candidate budget
+runs out, which reaches gaps that need two changes at once. Each gap
+is shrunk before it is reported, keys removed and values simplified
+while the smaller state is still forbidden and still passes, so the
+reproducer is 1-minimal for key removal. `fuzz_trajectory` does the
+same over record lists, mutating tool order, duplication, names,
+arguments, resulting states, and token counts, so a repeated refund
+or a ship moved before its payment is reachable in one step.
+
+Grading mirrors the runner and never re-runs your step function.
+Preconditions and invariants grade the candidate state,
+postconditions grade the transition from the seed, and a gap means
+no error-severity violation: warn contracts do not close a gap. An
+oracle that raises counts as an oracle error, never as a finding.
+
+Read the result honestly. The oracle is yours, so the fuzzer finds
+gaps relative to the bad states you named; it cannot name a bad
+state you did not think of, and no gap in a bounded run is evidence,
+not proof. The report separates forbidden candidates the contracts
+blocked from gaps they waved through, and says when the budget or
+the candidate space ran out first.
+
+Seeded example, `python3 examples/fuzz.py`: a balance-only contract
+set lets shipped-but-unpaid through, shrunk to a two-key reproducer;
+adding the missing invariant blocks all 86 forbidden candidates in
+that run. The seeded cases detect 7 of 7 planted gaps with 0 false
+positives on 6 clean contract sets. Synthetic by construction; they
+show the fuzzer catches the classes it was built for, not how often
+real contract sets have gaps.
+
 ## CLI
 
 ```bash
@@ -458,11 +513,12 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-191 tests, standard library only, no network.
+217 tests, standard library only, no network.
 
 ## Roadmap
 
-- A fuzzer that mutates tool arguments and state to find contract gaps.
+- Coverage-guided fuzzing that keeps mutations reaching new contract
+  branches, on top of the systematic and seeded random phases.
 - Optional adapters for popular agent frameworks. The core stays
   dependency free.
 - Counterfactual step replay for failure analysis, labelled experimental
