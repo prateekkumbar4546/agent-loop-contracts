@@ -5,7 +5,8 @@ Govern the budget before spend happens. Roll back to a verified
 checkpoint when a contract fails. Compile failure traces into regression
 eval cases. Shrink a failing trace to a 1-minimal counterexample.
 Report which contracts a suite actually exercised, and which only
-passed vacuously. Diff trajectories before shipping a change.
+passed vacuously. Grade side effects for exactly-once behaviour and
+replay safety. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -54,6 +55,17 @@ from .coverage import (
     suite_coverage,
 )
 from .diff import TrajectoryDiff, diff_trajectories
+from .idempotency import (
+    EffectFinding,
+    EffectLedger,
+    effect_fingerprint,
+    effect_ledger,
+    evaluate_idempotency,
+    exactly_once,
+    idempotent_effects,
+    replay_safety,
+    seeded_idempotency_cases,
+)
 from .minimize import (
     MinimizationResult,
     compile_minimized,
@@ -69,7 +81,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "__version__",
@@ -79,6 +91,8 @@ __all__ = [
     "Contract",
     "ContractCoverage",
     "CoverageReport",
+    "EffectFinding",
+    "EffectLedger",
     "EvalCase",
     "EvalResult",
     "LoopConfig",
@@ -98,8 +112,13 @@ __all__ = [
     "compile_trace",
     "contract_coverage",
     "diff_trajectories",
+    "effect_fingerprint",
+    "effect_ledger",
+    "evaluate_idempotency",
     "evaluate_minimizer",
+    "exactly_once",
     "final_state_has",
+    "idempotent_effects",
     "invariant",
     "load_suite",
     "matches",
@@ -112,11 +131,13 @@ __all__ = [
     "only_changes",
     "post",
     "pre",
+    "replay_safety",
     "requires_keys",
     "run_eval_case",
     "run_loop",
     "run_suite",
     "save_suite",
+    "seeded_idempotency_cases",
     "suite_coverage",
     "tool_at_most",
     "tool_before",

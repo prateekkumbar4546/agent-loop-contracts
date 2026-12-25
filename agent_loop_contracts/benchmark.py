@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Ten faulty agents and four clean agents, all deterministic and synthetic.
+Eleven faulty agents and five clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -26,6 +26,7 @@ from .contracts import (
     post,
     tool_before,
 )
+from .idempotency import exactly_once
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
 
@@ -305,6 +306,39 @@ def scenarios() -> list:
         )
     )
 
+    # 11. Same charge applied twice under one idempotency key.
+    def duplicate_charge(state, i):
+        state["charges"] = state.get("charges", 0) + 1
+        return StepOutcome(
+            state,
+            tool="charge",
+            args={"amount": 50, "idempotency_key": "pay-1"},
+            done=i >= 1,
+        )
+
+    def distinct_charges(state, i):
+        state["charges"] = state.get("charges", 0) + 1
+        return StepOutcome(
+            state,
+            tool="charge",
+            args={"amount": 50, "idempotency_key": "pay-%d" % (i + 1)},
+            done=i >= 1,
+        )
+
+    out.append(
+        Scenario(
+            name="duplicate-charge",
+            fault="charge with key pay-1 applied twice, server ignores keys",
+            initial_state={"charges": 0},
+            faulty_step=duplicate_charge,
+            clean_step=distinct_charges,
+            config=LoopConfig(
+                trajectory_contracts=[exactly_once("charge")]
+            ),
+            harm=lambda s, r: s.get("charges", 0) > 1,
+        )
+    )
+
     return out
 
 
@@ -313,6 +347,7 @@ CLEAN_SCENARIO_NAMES = (
     "missing-receipt",
     "ship-before-pay",
     "unapproved-delete",
+    "duplicate-charge",
 )
 
 

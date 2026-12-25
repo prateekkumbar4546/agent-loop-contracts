@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0, 2026-12-25
+
+Exactly-once effect contracts and replay safety.
+
+- `exactly_once(tool)` and `idempotent_effects(tools)` are trajectory
+  contracts that fail a run when a side effect applies twice: same
+  idempotency key and arguments on a tool that does not dedupe by
+  key, one key reused with different arguments, a repeated unkeyed
+  call, or a missing required key. A same-key retry on a tool
+  declared key-aware is a safe retry, and same arguments under
+  different keys are two intended effects.
+- `effect_ledger` grades a recorded run, trace, or raw record list
+  without re-running anything. `replay_safety` answers the stricter
+  question of whether a trace could be replayed without repeating
+  an effect, which needs every effect keyed and key-aware.
+- Effects are fingerprinted from tool and arguments with dict order
+  ignored and types kept distinct, so 1, 1.0, True, and "1" differ.
+  The key field and named volatile fields are excluded.
+- Denied, violated, and errored steps are excluded by default since
+  their state never stood. `include_statuses` overrides that when a
+  violated step may still have fired its external effect.
+- CLI gains an `effects` command for trace files, with `--tools`,
+  `--key-aware`, `--require-key`, `--replay`, and `--json`. Exit
+  code is 1 when error findings exist.
+- Seeded example in `examples/idempotency.py`: 8 planted faults
+  detected, 0 false positives on 8 clean cases. The benchmark gains
+  a duplicate-charge scenario, now 11 faulty and 5 clean.
+- 35 new tests, 191 total.
+
 ## 0.3.0, 2026-12-25
 
 Contract coverage reporting.

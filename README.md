@@ -4,7 +4,8 @@ Contracts for agent loops. Grade every step, govern the budget before
 spend happens, roll back to a verified checkpoint when a contract fails,
 compile failure traces into regression evals, shrink a failing trace
 to a minimal counterexample, report which contracts a suite actually
-exercised, and diff trajectories before you ship a change.
+exercised, grade side effects for exactly-once behaviour, and diff
+trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -96,6 +97,7 @@ python3 -m agent_loop_contracts demo
 python3 -m agent_loop_contracts bench
 python3 examples/demo.py
 python3 examples/coverage.py
+python3 examples/idempotency.py
 ```
 
 Requires Python 3.10 or newer.
@@ -318,6 +320,77 @@ compiled from the broken run targets 1 of 6 contracts. Those numbers
 are from the seeded scenario in the example, not from a real
 workload; run it on your own traces for numbers that mean anything.
 
+### Exactly-once effects
+
+Rollback restores local state. It cannot uncharge a card. The other
+expensive failure is the same good effect applied twice: a retry after
+a timeout, a loop that re-issues a charge, a replayed trace that sends
+every email again. Exactly-once contracts grade the effect ledger:
+
+```python
+from agent_loop_contracts import exactly_once, idempotent_effects
+
+trajectory_contracts = [
+    exactly_once("charge"),                    # key required, no repeats
+    exactly_once("send_email", key_aware=True),# server dedupes by key
+    idempotent_effects(["ship", "refund"], require_key=True),
+]
+```
+
+Put the idempotency key in the step arguments, as
+`args={"amount": 50, "idempotency_key": "pay-1"}`. Findings:
+
+- `duplicate_effect`: same key and arguments again, on a tool that
+  does not dedupe by key. The effect applied twice.
+- `key_reuse_conflict`: one key reused with different arguments. A key
+  names one logical operation, so this is always an error, key-aware
+  or not.
+- `duplicate_args`: same tool and arguments again with no key to tell
+  a retry from a second intended effect. Set `duplicate_args="warn"`
+  or `"ignore"` when identical unkeyed calls are legitimate.
+- `missing_key`: a tool that requires a key ran without one.
+- `safe_retry`: same key and arguments on a key-aware tool. Recorded
+  for visibility, never an error.
+
+Same arguments under different keys are two intended effects and pass.
+That distinction is the point of the key. Effects are fingerprinted
+from tool and arguments with dict order ignored and types kept
+distinct, so `1`, `1.0`, `True`, and `"1"` fingerprint differently.
+Name volatile argument fields in `ignore_fields` (timestamps, attempt
+counters) so a retry that only differs there still matches.
+
+Grade a recorded run without re-running anything, and ask the
+stricter replay question:
+
+```python
+from agent_loop_contracts import effect_ledger, replay_safety
+
+print(effect_ledger(result, tools=["charge"]).summary())
+print(replay_safety(result, tools=["charge"],
+                    key_aware_tools=["charge"]).summary())
+```
+
+Replay safety needs every effect keyed and every tool key-aware,
+because replaying an unkeyed effect repeats it even when it ran once.
+Denied, violated, and errored steps are excluded by default since
+their state never stood; pass `include_statuses` when a violated step
+may still have fired its external effect. The CLI grades trace files
+the same way: `agent-loop-contracts effects trace.json --tools charge
+--require-key`, with `--replay` and `--json` options and exit code 1
+on error findings.
+
+Read the limits honestly. The ledger grades recorded calls, so a call
+your step made but did not record in `args` is invisible to it.
+Declaring a tool key-aware trusts that the server really dedupes by
+key; if it does not, a duplicate becomes a safe retry on paper only.
+
+Seeded example, `python3 examples/idempotency.py`: a double charge
+rolls back, the same retry passes when the tool is declared
+key-aware, and the seeded ledger cases detect 8 of 8 planted faults
+with 0 false positives on 8 clean cases. Synthetic records, planted
+faults. They show the checker catches the classes it was built for,
+not how often real runs duplicate an effect.
+
 ## CLI
 
 ```bash
@@ -325,27 +398,30 @@ agent-loop-contracts demo
 agent-loop-contracts bench [--json]
 agent-loop-contracts compile trace.json --out suite.json
 agent-loop-contracts diff before.json after.json [--json]
+agent-loop-contracts effects trace.json [--tools a,b] [--key-aware a,b]
+                            [--require-key] [--replay] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs ten faulty agents and four clean
+`agent-loop-contracts bench` runs eleven faulty agents and five clean
 agents. Each faulty agent plants one known fault: negative balance,
 missing receipt, token overrun, cost overrun, repeated tool, ship before
-pay, unapproved delete, state type corruption, progress regression, and
-a per-tool cap breach. A plain loop with no contracts is the baseline.
+pay, unapproved delete, state type corruption, progress regression, a
+per-tool cap breach, and a duplicate charge under one idempotency key.
+A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 10 of 10 faulty scenarios |
-| Faults detected | 10 of 10 (100%) |
-| Harm prevented | 10 of 10 (100%) |
-| Rollback verified | 10 of 10 detected runs (100%) |
-| False positives | 0 of 4 clean scenarios (0%) |
+| Baseline harm stood | 11 of 11 faulty scenarios |
+| Faults detected | 11 of 11 (100%) |
+| Harm prevented | 11 of 11 (100%) |
+| Rollback verified | 11 of 11 detected runs (100%) |
+| False positives | 0 of 5 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -363,7 +439,9 @@ for evals on your own workload. The benchmark code is in
   card, or unship a parcel. Irreversible tools need an approval contract
   that runs before the call, not rollback after it. Put the approval
   flag in state and gate the tool with a precondition or trajectory
-  contract.
+  contract. Exactly-once contracts catch a repeated effect at the step
+  that repeats it, but the first external call has already happened by
+  then, and a call not recorded in `args` is invisible to the ledger.
 - State is a plain dict and checkpoints are deep copies. That is the
   right shape for most agent state and the wrong shape for very large
   state. Keep big blobs outside the contracted state and reference them
@@ -380,7 +458,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-156 tests, standard library only, no network.
+191 tests, standard library only, no network.
 
 ## Roadmap
 

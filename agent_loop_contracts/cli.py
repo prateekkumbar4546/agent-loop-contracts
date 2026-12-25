@@ -5,6 +5,7 @@ Commands:
   bench    run the seeded fault benchmark
   compile  compile a trace JSON file into a regression eval suite
   diff     diff two trace JSON files
+  effects  grade a trace for duplicate side effects and replay safety
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from .compiler import compile_suite, save_suite
 from .contracts import invariant, non_negative, post, tool_before, unchanged
 from .coverage import contract_coverage
 from .diff import diff_trajectories
+from .idempotency import effect_ledger, exactly_once, replay_safety
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
 
@@ -89,6 +91,27 @@ def _demo() -> int:
     print("so the rule had nothing to guard. tool_before(pay,ship) is")
     print("vacuous too: neither tool ran. A contract that never fires")
     print("is not evidence of safety. See examples/coverage.py.")
+
+    print()
+    print("Demo 5: the same charge twice under one idempotency key")
+    print("-" * 60)
+
+    def double_charge(state, i):
+        state["charges"] = state.get("charges", 0) + 1
+        return StepOutcome(
+            state,
+            tool="charge",
+            args={"amount": 50, "idempotency_key": "pay-1"},
+            done=i >= 1,
+        )
+
+    config = LoopConfig(trajectory_contracts=[exactly_once("charge")])
+    result = LoopRunner(config).run(double_charge, {"charges": 0})
+    print(result.summary())
+    print()
+    print("The second charge never stood. With exactly_once(charge,")
+    print("key_aware=True) the same retry passes, because that declares")
+    print("the server dedupes by key. See examples/idempotency.py.")
     print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -129,6 +152,32 @@ def _diff(path_a: str, path_b: str, as_json: bool) -> int:
     return 0
 
 
+def _split(value):
+    if not value:
+        return None
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _effects(trace_path, tools, key_aware, require_key, replay, as_json) -> int:
+    trace = _load_json(trace_path)
+    if replay:
+        ledger = replay_safety(
+            trace, tools=_split(tools), key_aware_tools=_split(key_aware) or ()
+        )
+    else:
+        ledger = effect_ledger(
+            trace,
+            tools=_split(tools),
+            key_aware_tools=_split(key_aware) or (),
+            require_key=require_key,
+        )
+    if as_json:
+        print(json.dumps(ledger.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(ledger.summary())
+    return 0 if ledger.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -153,6 +202,30 @@ def main(argv=None) -> int:
     diff_parser.add_argument("trace_b")
     diff_parser.add_argument("--json", action="store_true", help="print JSON")
 
+    effects_parser = sub.add_parser(
+        "effects",
+        help="grade a trace JSON file for duplicate side effects",
+    )
+    effects_parser.add_argument("trace", help="path to a trace JSON file")
+    effects_parser.add_argument(
+        "--tools", help="comma separated side-effecting tools to grade"
+    )
+    effects_parser.add_argument(
+        "--key-aware",
+        help="comma separated tools whose server dedupes by key",
+    )
+    effects_parser.add_argument(
+        "--require-key",
+        action="store_true",
+        help="every graded effect must carry an idempotency key",
+    )
+    effects_parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="grade replay safety instead: keyed and key-aware or unsafe",
+    )
+    effects_parser.add_argument("--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -163,6 +236,15 @@ def main(argv=None) -> int:
             return _compile(args.trace, args.out)
         if args.command == "diff":
             return _diff(args.trace_a, args.trace_b, args.json)
+        if args.command == "effects":
+            return _effects(
+                args.trace,
+                args.tools,
+                args.key_aware,
+                args.require_key,
+                args.replay,
+                args.json,
+            )
     except (OSError, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
