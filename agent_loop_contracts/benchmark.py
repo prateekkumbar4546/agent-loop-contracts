@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Eleven faulty agents and five clean agents, all deterministic and synthetic.
+Twelve faulty agents and six clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -27,6 +27,7 @@ from .contracts import (
     tool_before,
 )
 from .idempotency import exactly_once
+from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
 
@@ -339,6 +340,40 @@ def scenarios() -> list:
         )
     )
 
+    # 12. Alternating search and summarise loop. Every state is legal
+    # and no tool repeats in a row, so only the cycle contract sees it
+    # before the budget does.
+    def oscillating_loop(state, i):
+        if i % 2 == 0:
+            state["phase"] = "searched"
+            return StepOutcome(state, tool="search", tokens=500)
+        state["phase"] = "summarised"
+        return StepOutcome(state, tool="summarise", tokens=500)
+
+    def progressing_loop(state, i):
+        state["phase"] = "phase-%d" % i
+        return StepOutcome(
+            state,
+            tool="search" if i % 2 == 0 else "summarise",
+            tokens=500,
+            done=i >= 3,
+        )
+
+    out.append(
+        Scenario(
+            name="alternating-loop",
+            fault="search and summarise alternate forever, burning budget",
+            initial_state={"phase": "start"},
+            faulty_step=oscillating_loop,
+            clean_step=progressing_loop,
+            config=LoopConfig(
+                trajectory_contracts=[no_repeated_tool(1), no_state_cycle()],
+                budget=BudgetLimits(max_tokens=100000),
+            ),
+            harm=lambda s, r: sum(rec.get("tokens", 0) for rec in r) > 3000,
+        )
+    )
+
     return out
 
 
@@ -348,6 +383,7 @@ CLEAN_SCENARIO_NAMES = (
     "ship-before-pay",
     "unapproved-delete",
     "duplicate-charge",
+    "alternating-loop",
 )
 
 

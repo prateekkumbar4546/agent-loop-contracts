@@ -5,8 +5,9 @@ spend happens, roll back to a verified checkpoint when a contract fails,
 compile failure traces into regression evals, shrink a failing trace
 to a minimal counterexample, report which contracts a suite actually
 exercised, grade side effects for exactly-once behaviour, fuzz seed
-states and trajectories for contract gaps, and diff trajectories
-before you ship a change.
+states and trajectories for contract gaps, detect stalled loops
+cycling through legal states, and diff trajectories before you ship
+a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -100,6 +101,7 @@ python3 examples/demo.py
 python3 examples/coverage.py
 python3 examples/idempotency.py
 python3 examples/fuzz.py
+python3 examples/stall.py
 ```
 
 Requires Python 3.10 or newer.
@@ -446,6 +448,72 @@ positives on 6 clean contract sets. Synthetic by construction; they
 show the fuzzer catches the classes it was built for, not how often
 real contract sets have gaps.
 
+### Stall and cycle detection
+
+The expensive loop failure is often not a bad state. Every state is
+legal, every tool call is allowed, and the loop still goes nowhere:
+search, summarise, search, summarise, until the budget governor ends
+the run. The other contracts each miss a piece of that shape.
+`no_repeated_tool` only sees one tool in a row, so alternating tools
+evade it. `monotonic` watches one key. The budget governor caps the
+damage, but only after the spend it was meant to prevent.
+
+```python
+from agent_loop_contracts import detect_stalls, no_state_cycle, no_tool_cycle
+
+trajectory_contracts = [
+    no_state_cycle(),                          # same state 3rd time fails
+    no_state_cycle(ignore_keys=["ts"]),        # timestamps hide cycles
+    no_tool_cycle(progress_key="score"),       # draft/critique, score stuck
+]
+print(detect_stalls(result).summary())         # grade a recorded run
+```
+
+Each accepted state is fingerprinted with dict order ignored and
+types kept distinct, so `1`, `1.0`, `True`, and `"1"` are different
+states. Two finding kinds. A `state_cycle` is one fingerprint
+standing more times than the allowance (default 2, so one revisit
+for a retry or backtrack is tolerated and the third standing
+fails), whatever tools produced it. A `tool_cycle` is a tool
+sequence of period 2 to 4 repeating consecutively at least 3 times,
+even when the state keeps changing, for example a scratchpad that
+grows while draft and critique alternate. A tool cycle alone is a
+warning, because iterative refinement is legitimate. Name a
+`progress_key` and it becomes an error when that key does not move
+across the cycle, and info when it does. Period 1 is excluded by
+default: one tool in a row is what `no_repeated_tool` covers, and
+polling and batch work do it legitimately.
+
+`detect_stalls` grades a run, trace, or record list without
+re-running anything. The report carries distinct states, novelty
+rate, the longest run with no new state, and the spend that landed
+on steps returning to a state the run had already stood in. Denied,
+violated, and errored steps are excluded by default since their
+state never stood. The CLI grades trace files the same way:
+`agent-loop-contracts stall trace.json --ignore-keys ts
+--progress-key score`, with `--max-repeats` and `--json` options
+and exit code 1 when the run is stalled.
+
+Read the limits honestly. A repeated state is evidence of a stall,
+not proof. Polling until a job finishes, retrying after a timeout,
+and backtracking in a search all revisit states on purpose, which
+is why the allowance, `ignore_keys`, and `progress_key` exist: name
+what progress means for your loop, or read warnings as findings to
+review. A cycle hidden in state kept outside the contracted dict is
+invisible here, and a tool cycle with no progress key named is only
+a warning, by design.
+
+Seeded example, `python3 examples/stall.py`: an alternating loop
+with only a repetition contract burns its full 10,000 token budget
+over 20 steps, 9,000 of those tokens on steps returning to a state
+already stood in. Adding `no_state_cycle()` stops the same loop at
+step 4, after 2,500 tokens charged. The seeded cases detect 7 of 7
+planted stalls with 0 false positives on 8 clean trajectories,
+including polling with an attempt counter, a single backtrack, and
+a refinement loop whose progress key moves. Synthetic records,
+planted stalls. They show the detector catches the classes it was
+built for, not how often real loops stall.
+
 ## CLI
 
 ```bash
@@ -455,28 +523,31 @@ agent-loop-contracts compile trace.json --out suite.json
 agent-loop-contracts diff before.json after.json [--json]
 agent-loop-contracts effects trace.json [--tools a,b] [--key-aware a,b]
                             [--require-key] [--replay] [--json]
+agent-loop-contracts stall trace.json [--ignore-keys a,b]
+                            [--progress-key key] [--max-repeats N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs eleven faulty agents and five clean
+`agent-loop-contracts bench` runs twelve faulty agents and six clean
 agents. Each faulty agent plants one known fault: negative balance,
 missing receipt, token overrun, cost overrun, repeated tool, ship before
 pay, unapproved delete, state type corruption, progress regression, a
-per-tool cap breach, and a duplicate charge under one idempotency key.
+per-tool cap breach, a duplicate charge under one idempotency key, and
+an alternating loop cycling through legal states.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 11 of 11 faulty scenarios |
-| Faults detected | 11 of 11 (100%) |
-| Harm prevented | 11 of 11 (100%) |
-| Rollback verified | 11 of 11 detected runs (100%) |
-| False positives | 0 of 5 clean scenarios (0%) |
+| Baseline harm stood | 12 of 12 faulty scenarios |
+| Faults detected | 12 of 12 (100%) |
+| Harm prevented | 12 of 12 (100%) |
+| Rollback verified | 12 of 12 detected runs (100%) |
+| False positives | 0 of 6 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -506,6 +577,10 @@ for evals on your own workload. The benchmark code is in
   test harness need a different replay path.
 - Token and cost accounting trusts the numbers your step function
   reports. Wire them to your provider usage data.
+- Stall detection grades the contracted state. A loop that cycles
+  through state kept outside that dict, or that makes progress no
+  key records, can look stalled or clean for the wrong reason. Name
+  a progress key, or treat cycle warnings as review findings.
 
 ## Tests
 
@@ -513,7 +588,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-217 tests, standard library only, no network.
+243 tests, standard library only, no network.
 
 ## Roadmap
 

@@ -6,6 +6,7 @@ Commands:
   compile  compile a trace JSON file into a regression eval suite
   diff     diff two trace JSON files
   effects  grade a trace for duplicate side effects and replay safety
+  stall    grade a trace for stalled loops cycling through legal states
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -27,6 +28,7 @@ from .diff import diff_trajectories
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
 from .runtime import LoopConfig, LoopRunner, StepOutcome
+from .stall import detect_stalls, no_state_cycle
 
 
 def _demo() -> int:
@@ -132,6 +134,29 @@ def _demo() -> int:
     print("names the bad state; the fuzzer finds and shrinks a case")
     print("your contracts accept. See examples/fuzz.py.")
     print()
+    print("Demo 7: an alternating loop no repetition contract can see")
+    print("-" * 60)
+
+    def oscillating(state, i):
+        if i % 2 == 0:
+            state["phase"] = "searched"
+            return StepOutcome(state, tool="search", tokens=500)
+        state["phase"] = "summarised"
+        return StepOutcome(state, tool="summarise", tokens=500)
+
+    config = LoopConfig(
+        max_steps=50,
+        trajectory_contracts=[no_state_cycle()],
+        budget=BudgetLimits(max_tokens=10000),
+    )
+    result = LoopRunner(config).run(oscillating, {"phase": "start"})
+    print(result.summary())
+    print()
+    print("Every state was legal and no tool ran twice in a row. The")
+    print("cycle contract stops the loop when the third standing of a")
+    print("state confirms the cycle, instead of at the budget limit.")
+    print("See examples/stall.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")
     return 0
@@ -197,6 +222,20 @@ def _effects(trace_path, tools, key_aware, require_key, replay, as_json) -> int:
     return 0 if ledger.ok else 1
 
 
+def _stall(trace_path, ignore_keys, progress_key, max_repeats, as_json) -> int:
+    report = detect_stalls(
+        _load_json(trace_path),
+        ignore_keys=_split(ignore_keys) or (),
+        progress_key=progress_key,
+        max_state_repeats=max_repeats,
+    )
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 1 if report.stalled else 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -245,6 +284,29 @@ def main(argv=None) -> int:
     )
     effects_parser.add_argument("--json", action="store_true", help="print JSON")
 
+    stall_parser = sub.add_parser(
+        "stall",
+        help="grade a trace JSON file for stalled loops and cycles",
+    )
+    stall_parser.add_argument("trace", help="path to a trace JSON file")
+    stall_parser.add_argument(
+        "--ignore-keys",
+        help="comma separated volatile state keys to exclude from "
+        "state fingerprints, such as timestamps",
+    )
+    stall_parser.add_argument(
+        "--progress-key",
+        help="state key that means progress; a tool cycle where it "
+        "does not move is an error",
+    )
+    stall_parser.add_argument(
+        "--max-repeats",
+        type=int,
+        default=2,
+        help="times one state may stand before it counts as a cycle",
+    )
+    stall_parser.add_argument("--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -255,6 +317,14 @@ def main(argv=None) -> int:
             return _compile(args.trace, args.out)
         if args.command == "diff":
             return _diff(args.trace_a, args.trace_b, args.json)
+        if args.command == "stall":
+            return _stall(
+                args.trace,
+                args.ignore_keys,
+                args.progress_key,
+                args.max_repeats,
+                args.json,
+            )
         if args.command == "effects":
             return _effects(
                 args.trace,

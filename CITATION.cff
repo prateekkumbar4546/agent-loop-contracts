@@ -9,12 +9,13 @@ abstract: >-
   failure traces into regression eval cases, reports contract coverage
   with vacuity probing, grades side effects for exactly-once
   behaviour and replay safety, fuzzes seed states and trajectories
-  against a forbidden-state oracle to find contract gaps, and diffs
-  agent trajectories.
+  against a forbidden-state oracle to find contract gaps, detects
+  stalled loops cycling through legal states, and diffs agent
+  trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.5.0
+version: 0.6.0
 date-released: 2026-12-25
 license: MIT
 keywords:

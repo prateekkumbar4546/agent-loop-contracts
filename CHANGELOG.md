@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0, 2026-12-25
+
+Stall and cycle detection.
+
+- `no_state_cycle` is a trajectory contract that fails when one
+  state fingerprint stands more times than the allowance (default
+  2, so one revisit is tolerated and the third standing fails).
+  It catches self-loops and oscillations whatever tools produce
+  them, including alternating tools that `no_repeated_tool`
+  cannot see. `ignore_keys` excludes volatile fields such as
+  timestamps that would otherwise hide a cycle. Fingerprints
+  ignore dict order and keep types distinct.
+- `no_tool_cycle` fails when a tool sequence of period 2 to 4
+  repeats consecutively, even while the state keeps changing.
+  With a `progress_key`, only cycles where that key does not move
+  fail, so a refinement loop that is improving passes.
+- `detect_stalls` grades a recorded run, trace, or record list
+  without re-running anything: state cycle and tool cycle
+  findings, distinct states, novelty rate, longest run with no
+  new state, and spend on steps returning to a state already
+  stood in. A tool cycle with no progress key named is a warning,
+  not an error, because iterative refinement is legitimate.
+- CLI gains a `stall` command for trace files, with
+  `--ignore-keys`, `--progress-key`, `--max-repeats`, and
+  `--json`. Exit code is 1 when the run is stalled. The demo
+  gains a stall section.
+- Seeded example in `examples/stall.py`: an alternating loop
+  burns its full 10,000 token budget under a repetition contract
+  alone and stops at step 4 with the cycle contract added. The
+  seeded cases detect 7 planted stalls, 0 false positives on 8
+  clean trajectories. The benchmark gains an alternating-loop
+  scenario, now 12 faulty and 6 clean.
+- 26 new tests, 243 total.
+
 ## 0.5.0, 2026-12-25
 
 Contract gap fuzzing.

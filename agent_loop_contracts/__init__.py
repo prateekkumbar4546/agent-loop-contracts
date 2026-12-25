@@ -84,6 +84,16 @@ from .minimize import (
     evaluate_minimizer,
     minimize_counterexample,
 )
+from .stall import (
+    StallFinding,
+    StallReport,
+    detect_stalls,
+    evaluate_stall_detector,
+    no_state_cycle,
+    no_tool_cycle,
+    seeded_stall_cases,
+    state_fingerprint,
+)
 from .runtime import (
     LoopConfig,
     LoopRunner,
@@ -93,7 +103,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "__version__",
@@ -114,6 +124,8 @@ __all__ = [
     "MinimizationResult",
     "RunResult",
     "StepOutcome",
+    "StallFinding",
+    "StallReport",
     "StepRecord",
     "SuiteCoverageReport",
     "TrajectoryContract",
@@ -125,12 +137,14 @@ __all__ = [
     "compile_suite",
     "compile_trace",
     "contract_coverage",
+    "detect_stalls",
     "diff_trajectories",
     "effect_fingerprint",
     "effect_ledger",
     "evaluate_fuzzer",
     "evaluate_idempotency",
     "evaluate_minimizer",
+    "evaluate_stall_detector",
     "exactly_once",
     "final_state_has",
     "fuzz_contracts",
@@ -145,6 +159,8 @@ __all__ = [
     "max_steps",
     "monotonic",
     "never_tool_after",
+    "no_state_cycle",
+    "no_tool_cycle",
     "no_repeated_tool",
     "non_negative",
     "only_changes",
@@ -156,8 +172,10 @@ __all__ = [
     "run_loop",
     "run_suite",
     "save_suite",
+    "state_fingerprint",
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",
+    "seeded_stall_cases",
     "suite_coverage",
     "tool_at_most",
     "tool_before",
