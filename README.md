@@ -10,7 +10,8 @@ cycling through legal states, hold temporal deadlines pending
 until their bound passes, compose contracts into alternatives,
 quorums, exclusions, and guarded rules, track provenance so
 untrusted values cannot reach privileged tools without a clearing
-step, and diff trajectories before you ship a change.
+step, hold delegation to grants that only narrow as work is handed
+down, and diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -107,6 +108,8 @@ python3 examples/fuzz.py
 python3 examples/stall.py
 python3 examples/deadline.py
 python3 examples/compose.py
+python3 examples/provenance.py
+python3 examples/delegation.py
 ```
 
 Requires Python 3.10 or newer.
@@ -755,6 +758,91 @@ positives on 8 clean near misses. Synthetic by construction; they
 show the flow rules behave as stated, not how often real loops
 leak.
 
+### Delegation contracts
+
+A single loop has one toolset and one budget. Delegation breaks
+that shape. A root loop hands a subtask to a child loop, the child
+hands part of it to a grandchild, and unless somebody checks, each
+handoff quietly inherits the full toolset and the full budget of
+its parent. The research child that was only ever meant to search
+can send mail. Two children are each promised most of the parent
+token budget, and both spend it. Every state along the way is
+legal, so a balance invariant sees nothing. The harm is that
+authority grew, or was promised twice, as it moved down the tree:
+
+```python
+from agent_loop_contracts import DelegationGrant, delegation_contract
+
+root = DelegationGrant(
+    name="root",
+    tools=["search", "summarize", "send_email"],
+    denied_tools=["delete_record"],
+    max_tokens=1000,
+    max_depth=2,
+)
+child = root.attenuate("researcher", tools=["search"], max_tokens=400)
+
+trajectory_contracts = [delegation_contract(root)]
+# delegation step: tool="delegate",
+#   args={"delegatee": "researcher", "grant": child.to_dict()}
+# child steps:     args={"actor": "researcher", ...}
+```
+
+Three checks. Attenuation: a child grant may only narrow its
+parent. Tools must be a subset, denied tools a superset, step,
+token, and cost caps must not rise, the depth cap must not rise,
+and a child grant must not outlive its parent. Dropping a denial
+is widening, and so is replacing a finite cap with no cap.
+`attenuate` builds child grants that are narrower by construction
+and raises at construction time on anything wider; the contract
+checks grants that arrive in a trace, where construction-time
+checks never ran.
+
+Reservation: a child cap is a promise against the parent envelope,
+not just a number smaller than the parent cap. Sibling grants are
+checked against what is left after earlier siblings reserved their
+share, so two children cannot each be promised most of one budget,
+and the second promise fails at the delegation step, before either
+child spends anything. The parent cannot spend budget it reserved
+for a child. Child spend rolls up into every ancestor, so the
+envelope is the whole subtree. Unspent reservation is not released
+back mid-run, because the child may still act. That is the
+conservative reading, stated rather than hidden.
+
+Scope at runtime: every step is attributed to an actor. A step by
+an actor nobody delegated to, a tool outside the actor grant, a
+denied tool, an expired grant, a grandchild past the depth cap,
+and spend past a cap are findings, whoever in the tree committed
+them. Delegating is a capability governed by the depth cap, so a
+delegate tool does not need to appear in `tools`; naming it in
+`denied_tools` blocks it. Recorded `depth` and `parent` fields must
+match the reconstructed tree. An identical re-delegation is a retry
+and keeps the original issue step, so a retry cannot extend
+expiry; redefining an actor under a different grant is a finding
+and the original grant stands. `check_delegation` grades a
+recorded run or trace without re-running it and reports per-actor
+own and subtree spend. The CLI grades trace files the same way:
+`agent-loop-contracts delegation trace.json --tools
+search,summarize,send_email --max-tokens 1000 --max-depth 2`, with
+`--denied-tools`, `--max-cost-usd`, `--expires-after-steps`, and
+`--json` options and exit code 1 on an error finding.
+
+Read the limits honestly. This grades recorded steps, so a child
+loop whose steps never reach the parent trajectory is invisible,
+the same way an unrecorded tool call is invisible to the effect
+ledger. Actor names are claims in the trace, not authenticated
+identities, so wire the actor field to your framework identity and
+not to model output. Caps are only as honest as the token and cost
+numbers each step reports.
+
+Seeded example, `python3 examples/delegation.py`: a research child
+reaching for the mail tool rolls back, the same child searching
+inside its grant stands, and two siblings each promised 700 of
+1,000 tokens fail at the second delegation. The seeded cases catch
+10 of 10 planted authority faults with 0 false positives on 10
+clean near misses. Synthetic by construction; they show the rules
+behave as stated, not how often real delegation widens.
+
 ## CLI
 
 ```bash
@@ -774,32 +862,37 @@ agent-loop-contracts deadlines trace.json [--tool-within tool:steps]
 agent-loop-contracts provenance trace.json --sources a,b --sinks c,d
                             [--sanitizers e,f] [--approvals g,h]
                             [--label untrusted] [--min-length 8] [--json]
+agent-loop-contracts delegation trace.json [--tools a,b,c]
+                            [--denied-tools d,e] [--max-tokens N]
+                            [--max-cost-usd X] [--max-depth N]
+                            [--expires-after-steps N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs fifteen faulty agents and nine
+`agent-loop-contracts bench` runs sixteen faulty agents and ten
 clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
 idempotency key, an alternating loop cycling through legal states,
 a charge whose receipt never arrives inside its deadline, a
-refund taken with neither approval path, and fetched page text
-reaching the mail tool with no clearing step.
+refund taken with neither approval path, fetched page text
+reaching the mail tool with no clearing step, and a research child
+using the mail tool outside its delegation grant.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 15 of 15 faulty scenarios |
-| Faults detected | 15 of 15 (100%) |
-| Harm prevented | 15 of 15 (100%) |
-| Rollback verified | 15 of 15 detected runs (100%) |
-| False positives | 0 of 9 clean scenarios (0%) |
+| Baseline harm stood | 16 of 16 faulty scenarios |
+| Faults detected | 16 of 16 (100%) |
+| Harm prevented | 16 of 16 (100%) |
+| Rollback verified | 16 of 16 detected runs (100%) |
+| False positives | 0 of 10 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -842,6 +935,10 @@ for evals on your own workload. The benchmark code is in
   fingerprint, and a source or sink you do not name is invisible
   to the contract. Label flow blocks the sink while untrusted
   input is live, but naming the roles honestly is still on you.
+- Delegation contracts grade recorded steps and recorded actor
+  names. A child loop whose steps never reach the parent trajectory
+  is invisible, and an actor field filled from model output can be
+  lied about. Wire it to framework identity.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -853,7 +950,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-355 tests, standard library only, no network.
+418 tests, standard library only, no network.
 
 ## Roadmap
 

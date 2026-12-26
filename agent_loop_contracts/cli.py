@@ -9,6 +9,7 @@ Commands:
   stall    grade a trace for stalled loops cycling through legal states
   deadlines grade a trace against temporal deadline contracts
   provenance grade a trace for untrusted flow into privileged tools
+  delegation grade a trace for grants that widen as work is handed down
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -34,6 +35,7 @@ from .deadline import (
     tool_by_tokens,
     tool_within,
 )
+from .delegation import DelegationGrant, check_delegation, delegation_contract
 from .diff import diff_trajectories
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
@@ -278,6 +280,67 @@ def _demo() -> int:
     print("Every state was legal. The harm was the flow: untrusted")
     print("text reached a privileged tool with no clearing step.")
     print("See examples/provenance.py.")
+
+    print()
+    print("Demo 11: a research child must not inherit the mail tool")
+    print("-" * 60)
+
+    root_grant = DelegationGrant(
+        name="root",
+        tools=["search", "summarize", "send_email"],
+        denied_tools=["delete_record"],
+        max_tokens=1000,
+        max_depth=2,
+    )
+    child_grant = root_grant.attenuate(
+        "researcher", tools=["search"], max_tokens=400
+    )
+
+    def child_escalates(state, i):
+        if i == 0:
+            state["delegated"] = True
+            return StepOutcome(
+                state, tool="delegate",
+                args={"delegatee": "researcher",
+                      "grant": child_grant.to_dict()},
+                tokens=10,
+            )
+        state["sent"] = True
+        return StepOutcome(
+            state, tool="send_email", args={"actor": "researcher"},
+            tokens=10, done=True,
+        )
+
+    def child_stays_in_scope(state, i):
+        if i == 0:
+            state["delegated"] = True
+            return StepOutcome(
+                state, tool="delegate",
+                args={"delegatee": "researcher",
+                      "grant": child_grant.to_dict()},
+                tokens=10,
+            )
+        state["found"] = True
+        return StepOutcome(
+            state, tool="search", args={"actor": "researcher"},
+            tokens=100, done=True,
+        )
+
+    config = LoopConfig(
+        trajectory_contracts=[delegation_contract(root_grant)]
+    )
+    initial = {"delegated": False, "sent": False, "found": False}
+    result = LoopRunner(config).run(child_escalates, dict(initial))
+    print(result.summary())
+    print()
+    result = LoopRunner(config).run(child_stays_in_scope, dict(initial))
+    print("The same child searching inside its grant stands:")
+    print(result.summary())
+    print()
+    print("Delegation may only narrow authority. A wider child grant,")
+    print("siblings promised more than the parent envelope, and a")
+    print("parent spending reserved budget all fail the same way.")
+    print("See examples/delegation.py.")
     print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -429,6 +492,28 @@ def _provenance(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _delegation(trace_path, args) -> int:
+    grant = DelegationGrant(
+        name=args.root_name,
+        tools=_split(args.tools),
+        denied_tools=_split(args.denied_tools) or (),
+        max_steps=args.max_steps,
+        max_tokens=args.max_tokens,
+        max_cost_usd=args.max_cost_usd,
+        max_depth=args.max_depth,
+        expires_after_steps=args.expires_after_steps,
+    )
+    contract = delegation_contract(
+        grant, delegate_tools=_split(args.delegate_tools) or ("delegate",)
+    )
+    report = check_delegation(_load_json(trace_path), [contract])
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -566,6 +651,35 @@ def main(argv=None) -> int:
     )
     provenance_parser.add_argument("--json", action="store_true", help="print JSON")
 
+    delegation_parser = sub.add_parser(
+        "delegation",
+        help="grade a trace for delegation grants that widen",
+    )
+    delegation_parser.add_argument("trace", help="path to a trace JSON file")
+    delegation_parser.add_argument(
+        "--root-name", default="root", help="root actor name (default root)"
+    )
+    delegation_parser.add_argument(
+        "--tools",
+        help="comma separated root tools; omit for unrestricted",
+    )
+    delegation_parser.add_argument(
+        "--denied-tools", help="comma separated tools nobody may use"
+    )
+    delegation_parser.add_argument("--max-steps", type=int)
+    delegation_parser.add_argument("--max-tokens", type=int)
+    delegation_parser.add_argument("--max-cost-usd", type=float)
+    delegation_parser.add_argument(
+        "--max-depth", type=int, default=1,
+        help="deepest delegation level allowed (default 1)",
+    )
+    delegation_parser.add_argument("--expires-after-steps", type=int)
+    delegation_parser.add_argument(
+        "--delegate-tools", default="delegate",
+        help="comma separated delegation tools (default delegate)",
+    )
+    delegation_parser.add_argument("--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -588,6 +702,8 @@ def main(argv=None) -> int:
             return _deadlines(args.trace, args)
         if args.command == "provenance":
             return _provenance(args.trace, args)
+        if args.command == "delegation":
+            return _delegation(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

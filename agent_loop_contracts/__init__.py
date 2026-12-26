@@ -12,7 +12,9 @@ deadlines pending until their bound passes, then fail the step
 that confirms the miss. Compose contracts into alternatives,
 quorums, exclusions, and guarded rules. Track provenance so
 untrusted values cannot reach privileged tools without a clearing
-step. Diff trajectories before shipping a change.
+step. Hold delegation to grants that only narrow, with sibling
+budget reservations checked against the parent envelope. Diff
+trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -71,6 +73,16 @@ from .coverage import (
     SuiteCoverageReport,
     contract_coverage,
     suite_coverage,
+)
+from .delegation import (
+    DelegationContract,
+    DelegationFinding,
+    DelegationGrant,
+    DelegationReport,
+    check_delegation,
+    delegation_contract,
+    evaluate_delegation,
+    seeded_delegation_cases,
 )
 from .deadline import (
     Deadline,
@@ -140,7 +152,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = [
     "__version__",
@@ -152,6 +164,10 @@ __all__ = [
     "Contract",
     "ContractCoverage",
     "Deadline",
+    "DelegationContract",
+    "DelegationFinding",
+    "DelegationGrant",
+    "DelegationReport",
     "DeadlineFinding",
     "DeadlineReport",
     "CoverageReport",
@@ -181,6 +197,7 @@ __all__ = [
     "at_least",
     "check_contracts",
     "check_deadlines",
+    "check_delegation",
     "check_provenance",
     "check_trajectory",
     "compile_minimized",
@@ -188,10 +205,12 @@ __all__ = [
     "compile_trace",
     "contract_coverage",
     "detect_stalls",
+    "delegation_contract",
     "diff_trajectories",
     "effect_fingerprint",
     "effect_ledger",
     "evaluate_composition",
+    "evaluate_delegation",
     "evaluate_deadlines",
     "evaluate_fuzzer",
     "evaluate_idempotency",
@@ -234,6 +253,7 @@ __all__ = [
     "state_within",
     "seeded_composition_cases",
     "seeded_deadline_cases",
+    "seeded_delegation_cases",
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",
     "seeded_provenance_cases",

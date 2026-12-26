@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.10.0, 2026-12-26
+
+Delegation contracts: authority may only narrow as work is handed
+down.
+
+- `DelegationGrant` names one actor's authority: allowed tools,
+  denied tools, step, token, and cost caps, the deepest delegation
+  level permitted, and an optional expiry in graded steps.
+  `grant.attenuate(...)` derives a child grant that is narrower by
+  construction, inherits what is not overridden, unions denied
+  tools instead of replacing them, and raises at construction time
+  on anything wider. Grants serialise with `to_dict` and
+  `DelegationGrant.from_dict`, and unknown fields are rejected.
+- `delegation_contract(root_grant)` is a trajectory contract over
+  the delegation tree. Delegation steps carry the delegatee and
+  child grant in their arguments; every step names its actor, with
+  no actor meaning the root. Attenuation is checked on the trace,
+  where construction-time checks never ran: child tools must be a
+  subset, denied tools a superset, caps and the depth cap must not
+  rise, a finite cap must not become uncapped, and a child grant
+  must not outlive its parent deadline.
+- Child caps are reservations against the parent envelope, not
+  just numbers smaller than the parent cap. Sibling grants are
+  checked against what is left after earlier siblings reserved
+  their share, so two children cannot each be promised most of one
+  budget, and the second promise fails at the delegation step
+  before either child spends anything. The parent cannot spend
+  budget reserved for a child, child spend rolls up into every
+  ancestor, and unspent reservation is not released mid-run
+  because the child may still act.
+- Runtime scope is attributed per actor: unknown actors, tools
+  outside the grant, denied tools, expired grants, grandchildren
+  past the depth cap, self-delegation, actor redefinition, and
+  malformed delegation records are findings. Delegating is
+  governed by the depth cap rather than the tool list, and naming
+  the delegate tool in denied tools blocks it. An identical
+  re-delegation is a retry that keeps the original issue step, so
+  it cannot extend expiry. `check_delegation` grades a recorded
+  run, trace, or record list without re-running anything and
+  reports per-actor own and subtree spend.
+- CLI gains a `delegation` command for trace files, with
+  `--tools`, `--denied-tools`, `--max-steps`, `--max-tokens`,
+  `--max-cost-usd`, `--max-depth`, `--expires-after-steps`,
+  `--delegate-tools`, and `--json`. Exit code is 1 on an error
+  finding. The demo gains a delegation section.
+- Seeded example in `examples/delegation.py`: a research child
+  reaching for the mail tool rolls back, the same child searching
+  inside its grant stands, and two siblings each promised 700 of
+  1,000 tokens fail at the second delegation. The seeded cases
+  catch 10 planted authority faults, 0 false positives on 10 clean
+  near misses. The benchmark gains a delegation scope escalation
+  scenario, now 16 faulty and 10 clean.
+- 63 new tests, 418 total.
+
 ## 0.9.0, 2026-12-26
 
 Provenance contracts: untrusted flow must not reach privileged tools.

@@ -14,12 +14,13 @@ abstract: >-
   deadline contracts pending until their bound passes, composes
   contracts into alternatives, quorums, exclusions, and guarded
   rules, tracks provenance so untrusted values cannot reach
-  privileged tools without a clearing step, and diffs agent
-  trajectories.
+  privileged tools without a clearing step, holds delegation to
+  grants that only narrow with sibling budget reservations checked
+  against the parent envelope, and diffs agent trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.9.0
+version: 0.10.0
 date-released: 2026-12-26
 license: MIT
 keywords:
