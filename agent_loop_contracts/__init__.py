@@ -19,7 +19,9 @@ history carry across a restart instead of resetting. Hold
 parallel branches forked from one checkpoint to a deterministic
 join verdict, so write-write and read-write conflicts, duplicate
 effects, and double-counted budget are named instead of merged
-silently. Diff
+silently. Hold a loop to a termination certificate, a ranking measure
+that must strictly decrease to its floor, so finishing is a
+checked proof obligation instead of a budget running out. Diff
 trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -174,6 +176,16 @@ from .resume import (
     checkpoint_state_fingerprint,
     verify_checkpoint_chain,
 )
+from .termination import (
+    TerminationCertificate,
+    TerminationFinding,
+    TerminationReport,
+    check_termination,
+    evaluate_termination,
+    issue_certificate,
+    seeded_termination_cases,
+    termination_contract,
+)
 from .runtime import (
     LoopConfig,
     LoopRunner,
@@ -183,7 +195,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 __all__ = [
     "__version__",
@@ -231,6 +243,9 @@ __all__ = [
     "SuiteCoverageReport",
     "TrajectoryContract",
     "TrajectoryDiff",
+    "TerminationCertificate",
+    "TerminationFinding",
+    "TerminationReport",
     "Violation",
     "all_of",
     "any_of",
@@ -244,6 +259,11 @@ __all__ = [
     "check_resume",
     "check_resume_equivalence",
     "check_trajectory",
+    "termination_contract",
+    "seeded_termination_cases",
+    "issue_certificate",
+    "evaluate_termination",
+    "check_termination",
     "compile_minimized",
     "compile_suite",
     "compile_trace",

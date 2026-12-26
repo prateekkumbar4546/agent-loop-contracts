@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-loop-contracts"
-version = "0.12.0"
+version = "0.13.0"
 description = "Contracts for agent loops: grade every step, govern budget, verified rollback, compile failures into evals, contract coverage, exactly-once effects, contract gap fuzzing, stall and cycle detection, temporal deadline contracts, contract composition, provenance contracts, delegation contracts, checkpoint and resume contracts, fork-join branch contracts, diff trajectories"
 readme = "README.md"
 license = { text = "MIT" }

@@ -1050,6 +1050,36 @@ false positives on 12 clean near misses. Synthetic by
 construction; they show the rules behave as stated, not how
 often real joins conflict.
 
+### Termination certificates
+
+A budget cap stops a loop when the money runs out. A termination
+certificate says the loop must finish. Name a ranking measure, an
+ordered tuple of numeric state keys with floors, and issue the
+certificate against the initial state. Every accepted step must
+make the measure strictly smaller in lexicographic order, so
+`(1, 9)` counts as progress from `(2, 0)`. A bounded number of
+grace steps may hold the measure equal for polling or retries,
+but grace never permits growth.
+
+```python
+from agent_loop_contracts import check_termination, issue_certificate
+
+cert = issue_certificate({"items_left": 3}, ["items_left"])
+report = check_termination(
+    [{"items_left": n} for n in (3, 2, 2)], cert)
+report.verdict   # "violated", step 2 made no progress
+cert.bound_steps # 3, exact for a single integer key
+```
+
+Findings name the breaking step: equal measure, growth, below
+floor, missing or non-numeric key, initial mismatch. Certificates
+serialise with a fingerprint, and tampered contents are rejected.
+Float and multi-key measures are graded for decrease and floor
+only, with no invented step bound. The certificate proves
+termination for the measure named, not that the work was useful.
+See `examples/termination.py`. Seeded cases catch 5 planted
+breaks with 0 false positives on 4 clean near misses.
+
 ## CLI
 
 ```bash
@@ -1184,7 +1214,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-567 tests, standard library only, no network.
+585 tests, standard library only, no network.
 
 ## Roadmap
 

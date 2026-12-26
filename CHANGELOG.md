@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.13.0, 2026-12-26
+
+Termination certificates: finishing as a checked proof
+obligation, not a budget running out.
+
+- `issue_certificate(initial_state, keys, floors, grace_steps)`
+  names a ranking measure, an ordered tuple of numeric state
+  keys with floors. `check_termination` grades recorded states,
+  records, or a run: every accepted step must strictly decrease
+  the measure in lexicographic order, apart from a bounded
+  number of grace steps that may hold it equal. Grace never
+  permits growth. Verdicts are `terminated`, `progressing`, or
+  `violated`, with findings naming the breaking step: equal
+  measure, growth, below floor, missing or non-numeric key
+  (booleans and non-finite floats included), and initial
+  mismatch.
+- A single integer key carries an exact `bound_steps`. Float
+  and multi-key measures report no bound rather than an invented
+  one, since a decreasing float sequence above a floor can still
+  be endless and later lexicographic keys are unbounded from the
+  certificate alone.
+- Certificates serialise with `to_dict` and
+  `TerminationCertificate.from_dict`, unknown fields rejected,
+  fingerprint and bound verified against contents.
+  `termination_contract(cert)` packages the check as a trajectory
+  contract for the runner.
+- Honest limits stated in the module and README: the proof
+  covers the measure named, a loop can decrease it while doing
+  useless work, and a key reset from outside the contracted
+  state voids the proof in practice.
+- Seeded cases catch 5 planted breaks, 0 false positives on 4
+  clean near misses. Example in `examples/termination.py`.
+- 18 new tests, 585 total.
+
 ## 0.12.0, 2026-12-26
 
 Fork-join branch contracts: parallel branches merge, or they do
