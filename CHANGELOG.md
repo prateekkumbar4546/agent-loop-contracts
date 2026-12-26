@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.14.0, 2026-12-26
+
+Approval contracts: consent bound to one exact action, checked
+before dispatch instead of graded after the effect.
+
+- `issue_approval(approver, tool, args, requester, state,
+  bound_keys, issued_step, ttl_steps, max_uses, ignore_fields)`
+  issues a grant fingerprinting tool and arguments with types kept
+  distinct, so approval for a charge of 50 does not cover 500,
+  `50.0`, or `"50"`. Dict order does not matter, volatile fields
+  can be ignored by name, and the idempotency key is part of the
+  action unless ignored. `bound_keys` snapshots state values at
+  issue time; the action is authorised only while they still
+  stand. Approver and requester must differ.
+- `ApprovalLedger.authorize` is the pre-dispatch gate and consumes
+  a use only when it allows the action, so a refused attempt does
+  not burn the grant. `check_approvals` grades a recorded run,
+  trace, or record list, and `approval_contract` packages the
+  grading as a trajectory contract. Findings name the failure:
+  unapproved tool, action mismatch with differing keys, reuse,
+  expiry, not yet valid, state drift, self-approval, tampered or
+  invalid serialised grants, and duplicate ids that would double
+  the uses. Unspent grants report at info severity.
+- Grants serialise with `to_dict` and `ApprovalGrant.from_dict`,
+  unknown fields rejected, fingerprint verified against contents.
+  CLI gains `approvals trace.json approvals.json` with `--tools`
+  and `--json`, exit code 1 on a violated verdict, and the demo
+  gains an approval segment.
+- Honest limits stated in the module and README: recorded
+  arguments only, unprotected tools are not gated, the fingerprint
+  proves the action matches the grant and not that the named
+  approver consented, and step indexes are the expiry clock.
+- Seeded cases catch 8 planted breaks, 0 false positives on 8
+  clean near misses. Example in `examples/approval.py`.
+- 23 new tests, 608 total.
+
 ## 0.13.0, 2026-12-26
 
 Termination certificates: finishing as a checked proof

@@ -18,11 +18,14 @@ abstract: >-
   grants that only narrow with sibling budget reservations checked
   against the parent envelope, holds a resumed run to its
   checkpoint so state, step, budget, and effect history carry
-  across a restart, and diffs agent trajectories.
+  across a restart, holds parallel branches to a deterministic join
+  verdict, holds a loop to a termination certificate, binds approval
+  to one exact action with expiry and a use limit, and diffs agent
+  trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.12.0
+version: 0.14.0
 date-released: 2026-12-26
 license: MIT
 keywords:

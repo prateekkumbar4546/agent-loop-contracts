@@ -21,12 +21,27 @@ join verdict, so write-write and read-write conflicts, duplicate
 effects, and double-counted budget are named instead of merged
 silently. Hold a loop to a termination certificate, a ranking measure
 that must strictly decrease to its floor, so finishing is a
-checked proof obligation instead of a budget running out. Diff
-trajectories before shipping a change.
+checked proof obligation instead of a budget running out. Bind
+approval to one exact action, its arguments, bound state, expiry,
+and use limit, so consent cannot drift to a different charge or be
+spent twice. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
 
+from .approval import (
+    ApprovalDecision,
+    ApprovalFinding,
+    ApprovalGrant,
+    ApprovalLedger,
+    ApprovalReport,
+    action_fingerprint,
+    approval_contract,
+    check_approvals,
+    evaluate_approvals,
+    issue_approval,
+    seeded_approval_cases,
+)
 from .budget import BudgetDecision, BudgetGovernor, BudgetLimits
 from .compiler import (
     EvalCase,
@@ -195,10 +210,15 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 __all__ = [
     "__version__",
+    "ApprovalDecision",
+    "ApprovalFinding",
+    "ApprovalGrant",
+    "ApprovalLedger",
+    "ApprovalReport",
     "BudgetDecision",
     "BudgetGovernor",
     "Branch",
@@ -247,6 +267,12 @@ __all__ = [
     "TerminationFinding",
     "TerminationReport",
     "Violation",
+    "action_fingerprint",
+    "approval_contract",
+    "check_approvals",
+    "evaluate_approvals",
+    "issue_approval",
+    "seeded_approval_cases",
     "all_of",
     "any_of",
     "at_least",

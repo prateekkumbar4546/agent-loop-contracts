@@ -13,6 +13,7 @@ Commands:
   checkpoint capture a checkpoint from a trace JSON file
   resume     grade a resumed trace against its checkpoint
   fork-join  grade parallel branches joining from one base
+  approvals grade a trace against approval grants bound to exact actions
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -25,6 +26,7 @@ import json
 import sys
 
 from . import __version__
+from .approval import ApprovalLedger, check_approvals, issue_approval
 from .benchmark import format_benchmark, run_benchmark
 from .budget import BudgetLimits
 from .compiler import compile_suite, save_suite
@@ -430,6 +432,22 @@ def _demo() -> int:
     print("would have silently discarded the other. See")
     print("examples/fork_join.py.")
     print()
+    print("Demo 14: approval for 50 does not cover a charge of 500")
+    print("-" * 60)
+    ledger = ApprovalLedger([
+        issue_approval("manager", "charge",
+                       {"amount": 50, "account": "a1"},
+                       requester="loop", approval_id="appr-demo")])
+    for amount in (500, 50, 50):
+        decision = ledger.authorize(
+            "charge", {"amount": amount, "account": "a1"})
+        print("charge %d: allowed=%s [%s] %s"
+              % (amount, decision.allowed, decision.kind,
+                 decision.message))
+    print()
+    print("Consent was bound to the exact action, spent once, and a")
+    print("refused attempt did not burn it. See examples/approval.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -686,6 +704,22 @@ def _fork_join(path, args) -> int:
     return 0 if verdict.ok else 1
 
 
+def _approvals(trace_path, approvals_path, tools, as_json) -> int:
+    data = _load_json(approvals_path)
+    approvals = data.get("approvals") if isinstance(data, dict) else data
+    if not isinstance(approvals, list):
+        raise ValueError(
+            "approvals file needs a list, or an object with 'approvals'")
+    report = check_approvals(
+        _load_json(trace_path), approvals,
+        protected_tools=_split(tools) or None)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -927,6 +961,22 @@ def main(argv=None) -> int:
     fork_join_parser.add_argument("--json", action="store_true",
                                   help="print JSON")
 
+    approvals_parser = sub.add_parser(
+        "approvals",
+        help="grade a trace against approval grants bound to exact "
+        "actions",
+    )
+    approvals_parser.add_argument("trace", help="path to a trace JSON file")
+    approvals_parser.add_argument(
+        "approvals",
+        help="path to a JSON file with a list of approval grants")
+    approvals_parser.add_argument(
+        "--tools",
+        help="comma separated protected tools; default is every tool "
+        "a grant names")
+    approvals_parser.add_argument("--json", action="store_true",
+                                  help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -957,6 +1007,9 @@ def main(argv=None) -> int:
             return _resume(args.checkpoint, args.trace, args)
         if args.command == "fork-join":
             return _fork_join(args.file, args)
+        if args.command == "approvals":
+            return _approvals(args.trace, args.approvals, args.tools,
+                              args.json)
         if args.command == "effects":
             return _effects(
                 args.trace,

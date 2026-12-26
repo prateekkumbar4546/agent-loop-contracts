@@ -13,8 +13,10 @@ untrusted values cannot reach privileged tools without a clearing
 step, hold delegation to grants that only narrow as work is handed
 down, hold a resumed run to its checkpoint so state, step, budget,
 and effect history carry across a restart, hold parallel branches
-forked from one checkpoint to a deterministic join verdict, and
-diff trajectories before you ship a change.
+forked from one checkpoint to a deterministic join verdict, hold a
+loop to a termination certificate, bind approval to one exact
+action so consent cannot drift or be spent twice, and diff
+trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -115,6 +117,8 @@ python3 examples/provenance.py
 python3 examples/delegation.py
 python3 examples/resume.py
 python3 examples/fork_join.py
+python3 examples/termination.py
+python3 examples/approval.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1080,6 +1084,70 @@ termination for the measure named, not that the work was useful.
 See `examples/termination.py`. Seeded cases catch 5 planted
 breaks with 0 false positives on 4 clean near misses.
 
+### Approval contracts
+
+Rollback cannot uncharge a card. An irreversible tool needs consent
+checked before dispatch, and a boolean `approved` flag is not
+consent: approval for a charge of 50 drifts to 500, one approval
+gets spent twice, approval granted against one balance is used
+after the balance changed, and the requester approves their own
+request. An approval grant binds consent to one exact action:
+
+```python
+from agent_loop_contracts import ApprovalLedger, issue_approval
+
+grant = issue_approval(
+    "manager", "charge", {"amount": 50, "account": "a1"},
+    requester="loop", state={"balance": 100},
+    bound_keys=["balance"], ttl_steps=5)
+ledger = ApprovalLedger([grant], protected_tools=["charge"])
+
+decision = ledger.authorize(
+    "charge", {"amount": 500, "account": "a1"},
+    state={"balance": 100}, step_index=0)
+decision.allowed  # False, action_mismatch, differing key: amount
+```
+
+The grant fingerprints tool and arguments with types kept distinct,
+so `50`, `50.0`, and `"50"` are different actions, while dict order
+does not matter. Name volatile fields in `ignore_fields` when they
+are not part of what was approved; the idempotency key is part of
+the action unless ignored. `bound_keys` snapshots state values at
+issue time and the action is authorised only while they still
+stand. Grants carry an issue step, an expiry step that is itself
+still valid, and a use limit that defaults to one. Approver and
+requester must differ. `authorize` is the pre-dispatch gate and
+consumes a use only when it allows the action, so a refused attempt
+does not burn the grant. `check_approvals` grades a recorded run or
+trace, `approval_contract` packages the grading for the runner, and
+the CLI grades trace and grant files:
+`agent-loop-contracts approvals trace.json approvals.json`.
+
+Findings name the exact failure: `unapproved_tool`,
+`action_mismatch` with the differing keys, `approval_reuse`,
+`expired_approval`, `approval_not_yet_valid`, `state_drift`,
+`self_approval`, `tampered_approval`, and
+`duplicate_approval_id`. An unspent grant reports as
+`unused_approval` at info severity.
+
+Read the limits honestly. This grades recorded arguments and
+state, so an unrecorded argument is invisible and a tool nobody
+named as protected is not gated. The fingerprint proves the action
+matches the grant, not that the named approver really consented;
+identity and signing belong to the issuing system. Step indexes
+are the expiry clock. The runner form is a backstop that refuses
+to let an unapproved state stand; when the step function fires the
+external effect itself, gate with `authorize` before dispatch.
+
+Seeded example, `python3 examples/approval.py`: a charge of 500 is
+refused without burning the grant, a drifted balance is refused,
+the approved charge stands once, and the second spend is refused
+as reuse. The seeded cases catch 8 of 8 planted breaks with 0
+false positives on 8 clean near misses, including the expiry
+boundary step and a two-use grant spent twice. Synthetic by
+construction; they show the rules behave as stated, not how often
+real approvals drift.
+
 ## CLI
 
 ```bash
@@ -1119,6 +1187,8 @@ agent-loop-contracts fork-join join.json [--max-total-tokens N]
                             [--shared-read-keys a,b]
                             [--deduped-effect-keys a,b]
                             [--read-write error|warn|ignore] [--json]
+agent-loop-contracts approvals trace.json approvals.json
+                            [--tools a,b] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
@@ -1162,10 +1232,9 @@ for evals on your own workload. The benchmark code is in
 - Contracts are only as good as the invariants you write. This library
   enforces rules; it does not invent them.
 - Rollback restores local state. It cannot unsend an email, uncharge a
-  card, or unship a parcel. Irreversible tools need an approval contract
-  that runs before the call, not rollback after it. Put the approval
-  flag in state and gate the tool with a precondition or trajectory
-  contract. Exactly-once contracts catch a repeated effect at the step
+  card, or unship a parcel. Irreversible tools need approval checked
+  before the call, not rollback after it: gate dispatch with
+  `ApprovalLedger.authorize`, which binds consent to the exact action. Exactly-once contracts catch a repeated effect at the step
   that repeats it, but the first external call has already happened by
   then, and a call not recorded in `args` is invisible to the ledger.
 - State is a plain dict and checkpoints are deep copies. That is the
