@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.9.0, 2026-12-26
+
+Provenance contracts: untrusted flow must not reach privileged tools.
+
+- `no_untrusted_flow(sources, sinks, sanitizers, approvals)` is a
+  trajectory contract over where values came from, not what they
+  are. A source tool introduces the label and the values it writes
+  into state are fingerprinted. A sink tool that runs while the
+  label is live fails, whether or not the payload is visible in
+  its arguments, because a model can act on text it read without
+  copying it. Every state can be legal and the flow still be the
+  harm, which no balance invariant can see.
+- Sanitizers transform and approvals declassify, and the two are
+  kept apart. A sanitizer clears the label only when the
+  fingerprinted values no longer stand verbatim in state, so a
+  no-op sanitizer that leaves the payload byte-identical does not
+  clear. An approval clears label and value memory outright, for
+  validators and human sign-off where the exact value passes
+  through unchanged. A later source step re-taints. A tool cannot
+  sanitize or approve its own privileged call in the same step,
+  and a tool that is both source and sink is not condemned by its
+  own output.
+- Value flow stands beside label flow. A fingerprinted source
+  value found in a sink step's arguments, or in a state key the
+  sink step writes, fails even after a sanitizer cleared the
+  label, because the original text was reintroduced. Matching is
+  exact after whitespace normalisation, including a payload
+  embedded in a larger string, nested arguments, and long integer
+  ids. Short or common values are not fingerprinted and the
+  report counts them. Findings carry a short hash fingerprint and
+  the matched argument path, never the payload itself.
+- `check_provenance` grades a recorded run, trace, or record list
+  without re-running anything, reporting every sink firing as
+  violated, cleared, or clean. Contracts serialise with `to_dict`
+  and `ProvenanceContract.from_dict`, and compose like any other
+  trajectory contract.
+- CLI gains a `provenance` command for trace files, with
+  `--sources`, `--sinks`, `--sanitizers`, `--approvals`, `--label`,
+  and `--min-length`, plus `--json`. Exit code is 1 on a violated
+  flow. The demo gains a provenance section.
+- Seeded example in `examples/provenance.py`: page text steering
+  the mail tool rolls back, a real summarize step lets the send
+  stand, and a no-op summarizer does not clear. The seeded cases
+  catch 8 planted flows, 0 false positives on 8 clean near
+  misses. The benchmark gains a fetched page text reaching the
+  mail tool scenario, now 15 faulty and 9 clean.
+- 43 new tests, 355 total.
+
 ## 0.8.0, 2026-12-25
 
 Contract composition: alternatives, quorums, and guarded rules.

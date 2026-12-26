@@ -10,8 +10,9 @@ replay safety. Fuzz seed states and trajectories against a
 forbidden-state oracle to find contract gaps. Hold liveness
 deadlines pending until their bound passes, then fail the step
 that confirms the miss. Compose contracts into alternatives,
-quorums, exclusions, and guarded rules. Diff trajectories before
-shipping a change.
+quorums, exclusions, and guarded rules. Track provenance so
+untrusted values cannot reach privileged tools without a clearing
+step. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -105,6 +106,15 @@ from .idempotency import (
     replay_safety,
     seeded_idempotency_cases,
 )
+from .provenance import (
+    ProvenanceContract,
+    ProvenanceFinding,
+    ProvenanceReport,
+    check_provenance,
+    evaluate_provenance,
+    no_untrusted_flow,
+    seeded_provenance_cases,
+)
 from .minimize import (
     MinimizationResult,
     compile_minimized,
@@ -130,7 +140,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "__version__",
@@ -154,6 +164,9 @@ __all__ = [
     "LoopConfig",
     "LoopRunner",
     "MinimizationResult",
+    "ProvenanceContract",
+    "ProvenanceFinding",
+    "ProvenanceReport",
     "RunResult",
     "StepOutcome",
     "StallFinding",
@@ -168,6 +181,7 @@ __all__ = [
     "at_least",
     "check_contracts",
     "check_deadlines",
+    "check_provenance",
     "check_trajectory",
     "compile_minimized",
     "compile_suite",
@@ -182,6 +196,7 @@ __all__ = [
     "evaluate_fuzzer",
     "evaluate_idempotency",
     "evaluate_minimizer",
+    "evaluate_provenance",
     "evaluate_stall_detector",
     "exactly_once",
     "exactly_one",
@@ -201,6 +216,7 @@ __all__ = [
     "never_tool_after",
     "none_of",
     "no_state_cycle",
+    "no_untrusted_flow",
     "no_tool_cycle",
     "no_repeated_tool",
     "non_negative",
@@ -220,6 +236,7 @@ __all__ = [
     "seeded_deadline_cases",
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",
+    "seeded_provenance_cases",
     "seeded_stall_cases",
     "suite_coverage",
     "tool_at_most",

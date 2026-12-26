@@ -8,8 +8,9 @@ exercised, grade side effects for exactly-once behaviour, fuzz seed
 states and trajectories for contract gaps, detect stalled loops
 cycling through legal states, hold temporal deadlines pending
 until their bound passes, compose contracts into alternatives,
-quorums, exclusions, and guarded rules, and diff trajectories
-before you ship a change.
+quorums, exclusions, and guarded rules, track provenance so
+untrusted values cannot reach privileged tools without a clearing
+step, and diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -678,6 +679,82 @@ that does not hold. Synthetic by construction; they show the
 composition rules behave as stated, not how often real policies
 need them.
 
+### Provenance contracts
+
+Some failures are not bad states. They are bad flows. A loop reads
+a web page, an email, or a customer note, and text from that
+untrusted source steers a privileged tool: send the mail, charge
+the card, delete the record. Every state along the way is legal,
+so a balance invariant sees nothing. A provenance contract names
+where values come from and where they must not go:
+
+```python
+from agent_loop_contracts import no_untrusted_flow
+
+contracts = [
+    no_untrusted_flow(
+        sources=["fetch_page", "read_email"],
+        sinks=["send_email", "charge", "delete_record"],
+        sanitizers=["summarize_page"],
+        approvals=["human_approve"],
+    )
+]
+```
+
+Four tool roles. Sources introduce the label: when a source runs,
+the values it writes into state are fingerprinted and the label
+goes live. Sinks are privileged tools: a sink that runs while the
+label is live fails, whether or not the payload is visible in its
+arguments, because a model can act on text it read without copying
+it. Sanitizers transform: one clears the label only when the
+fingerprinted values no longer stand verbatim in state. A
+sanitizer that leaves the payload byte-identical has not sanitized
+it, and the label stays live. That no-op case is a real fault
+class, a loop that looks defended and is not. Approvals
+declassify outright, label and value memory both, for validators
+and human sign-off where the exact value is meant to pass through
+unchanged. A later source step re-taints, so one approval does not
+bless the rest of the run. A tool cannot sanitize or approve its
+own privileged call in the same step, and a tool that is both
+source and sink is not condemned by its own output.
+
+Two flows are checked. Label flow is the state machine above.
+Value flow is copy detection: if a fingerprinted source value
+turns up in a sink step's arguments, or in a state key the sink
+step writes, that fails even after a sanitizer cleared the label,
+because the original text was reintroduced from wherever the
+model kept it. Only an approval drops value memory. Matching is
+exact after whitespace normalisation, including a payload embedded
+in a larger string, so renaming the state key or wrapping the text
+in a greeting does not hide the copy. `source_keys` and
+`sink_arg_keys` narrow what is fingerprinted and what is matched.
+Findings never echo the payload: a matched value is reported as a
+short hash fingerprint and the argument path it was found at, so a
+report about an injection does not itself spread the injection.
+`check_provenance` grades a recorded run or trace without
+re-running it, and every sink firing is reported as violated,
+cleared, or clean.
+
+Read the limits honestly. This is provenance over recorded steps,
+not semantic understanding. A paraphrase, a translation, or a
+value split across arguments will not match a fingerprint, which
+is why label flow stands beside value flow: the sink is blocked
+while untrusted input is live regardless of copying. Short or
+common values are not fingerprinted, because matching on a flag or
+a small counter would condemn coincidence; the report counts how
+many values were ignored that way, and `min_length` moves the
+threshold. What counts as a source, a sink, a sanitizer, or an
+approval is your policy to name. The contract enforces the flow
+once named.
+
+Seeded example, `python3 examples/provenance.py`: page text
+steering the mail tool rolls back, a summarize step that removes
+the text lets the send stand, a no-op summarizer does not clear,
+and the seeded cases catch 8 of 8 planted flows with 0 false
+positives on 8 clean near misses. Synthetic by construction; they
+show the flow rules behave as stated, not how often real loops
+leak.
+
 ## CLI
 
 ```bash
@@ -694,31 +771,35 @@ agent-loop-contracts deadlines trace.json [--tool-within tool:steps]
                             [--state-within key=value:steps]
                             [--tool-by-tokens tool:tokens]
                             [--finished] [--json]
+agent-loop-contracts provenance trace.json --sources a,b --sinks c,d
+                            [--sanitizers e,f] [--approvals g,h]
+                            [--label untrusted] [--min-length 8] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs fourteen faulty agents and eight
+`agent-loop-contracts bench` runs fifteen faulty agents and nine
 clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
 idempotency key, an alternating loop cycling through legal states,
-a charge whose receipt never arrives inside its deadline, and a
-refund taken with neither approval path.
+a charge whose receipt never arrives inside its deadline, a
+refund taken with neither approval path, and fetched page text
+reaching the mail tool with no clearing step.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 14 of 14 faulty scenarios |
-| Faults detected | 14 of 14 (100%) |
-| Harm prevented | 14 of 14 (100%) |
-| Rollback verified | 14 of 14 detected runs (100%) |
-| False positives | 0 of 8 clean scenarios (0%) |
+| Baseline harm stood | 15 of 15 faulty scenarios |
+| Faults detected | 15 of 15 (100%) |
+| Harm prevented | 15 of 15 (100%) |
+| Rollback verified | 15 of 15 detected runs (100%) |
+| False positives | 0 of 9 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -756,6 +837,11 @@ for evals on your own workload. The benchmark code is in
   fallback. `any_of` does not say which alternative should be
   preferred, and a guard that never holds makes an `implies`
   composite pass vacuously. Contract coverage reports that case.
+- Provenance is flow over recorded steps, not semantic
+  understanding. A paraphrased payload will not match a value
+  fingerprint, and a source or sink you do not name is invisible
+  to the contract. Label flow blocks the sink while untrusted
+  input is live, but naming the roles honestly is still on you.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -767,7 +853,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-312 tests, standard library only, no network.
+355 tests, standard library only, no network.
 
 ## Roadmap
 
