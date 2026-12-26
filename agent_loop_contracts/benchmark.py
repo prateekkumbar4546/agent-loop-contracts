@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Thirteen faulty agents and seven clean agents, all deterministic and synthetic.
+Fourteen faulty agents and eight clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .budget import BudgetLimits
+from .compose import any_of
 from .deadline import responds_within
 from .contracts import (
     invariant,
@@ -406,6 +407,56 @@ def scenarios() -> list:
         )
     )
 
+    # 14. Refund with neither approval path taken. A plain contract
+    # list would demand both paths and block the legitimate
+    # manager override, so the rule is an any_of composite.
+    def refund_no_path(state, i):
+        state["refunded"] = True
+        return StepOutcome(state, tool="refund", tokens=100, done=True)
+
+    def refund_override_path(state, i):
+        if i == 0:
+            state["override"] = True
+            return StepOutcome(state, tool="manager_override", tokens=100)
+        state["refunded"] = True
+        return StepOutcome(state, tool="refund", tokens=100, done=True)
+
+    def approved_path(state):
+        if state.get("refunded") and not state.get("approved"):
+            return "refunded without customer approval"
+        return True
+
+    def override_path(state):
+        if state.get("refunded") and not state.get("override"):
+            return "refunded without manager override"
+        return True
+
+    out.append(
+        Scenario(
+            name="refund-no-approval-path",
+            fault="refund with neither customer approval nor manager override",
+            initial_state={
+                "approved": False,
+                "override": False,
+                "refunded": False,
+            },
+            faulty_step=refund_no_path,
+            clean_step=refund_override_path,
+            config=LoopConfig(
+                contracts=[
+                    any_of(
+                        invariant("approved_path", approved_path),
+                        invariant("override_path", override_path),
+                        name="refund_path",
+                    )
+                ]
+            ),
+            harm=lambda s, r: bool(s.get("refunded"))
+            and not s.get("approved")
+            and not s.get("override"),
+        )
+    )
+
     return out
 
 
@@ -417,6 +468,7 @@ CLEAN_SCENARIO_NAMES = (
     "duplicate-charge",
     "alternating-loop",
     "missed-receipt-deadline",
+    "refund-no-approval-path",
 )
 
 

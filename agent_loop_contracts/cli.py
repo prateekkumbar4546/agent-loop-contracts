@@ -23,6 +23,7 @@ from . import __version__
 from .benchmark import format_benchmark, run_benchmark
 from .budget import BudgetLimits
 from .compiler import compile_suite, save_suite
+from .compose import any_of
 from .contracts import invariant, non_negative, post, tool_before, unchanged
 from .coverage import contract_coverage
 from .deadline import (
@@ -183,6 +184,47 @@ def _demo() -> int:
     print("steps, then the step after the due step confirmed the")
     print("miss. Pending is not violated, which is why the loop was")
     print("allowed to run at all. See examples/deadline.py.")
+    print()
+    print("Demo 9: a refund needs one approval path, not both")
+    print("-" * 60)
+
+    def approved_path(state):
+        if state.get("refunded") and not state.get("approved"):
+            return "refunded without customer approval"
+        return True
+
+    def override_path(state):
+        if state.get("refunded") and not state.get("override"):
+            return "refunded without manager override"
+        return True
+
+    refund_path = any_of(
+        invariant("approved_path", approved_path),
+        invariant("override_path", override_path),
+        name="refund_path",
+    )
+
+    def refund_anyway(state, i):
+        state["refunded"] = True
+        return StepOutcome(state, tool="refund", done=True)
+
+    config = LoopConfig(contracts=[refund_path])
+    result = LoopRunner(config).run(
+        refund_anyway,
+        {"approved": False, "override": False, "refunded": False},
+    )
+    print(result.summary())
+    print()
+    result = LoopRunner(config).run(
+        refund_anyway,
+        {"approved": False, "override": True, "refunded": False},
+    )
+    print("With a manager override the same refund stands:")
+    print(result.summary())
+    print()
+    print("A plain contract list would demand both paths and block")
+    print("the legitimate override. any_of names the alternatives,")
+    print("and the failure message names both. See examples/compose.py.")
     print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")

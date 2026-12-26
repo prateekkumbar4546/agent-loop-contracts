@@ -7,8 +7,9 @@ to a minimal counterexample, report which contracts a suite actually
 exercised, grade side effects for exactly-once behaviour, fuzz seed
 states and trajectories for contract gaps, detect stalled loops
 cycling through legal states, hold temporal deadlines pending
-until their bound passes, and diff trajectories before you ship
-a change.
+until their bound passes, compose contracts into alternatives,
+quorums, exclusions, and guarded rules, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -104,6 +105,7 @@ python3 examples/idempotency.py
 python3 examples/fuzz.py
 python3 examples/stall.py
 python3 examples/deadline.py
+python3 examples/compose.py
 ```
 
 Requires Python 3.10 or newer.
@@ -592,6 +594,90 @@ landing exactly on the token bound. Synthetic records, planted
 misses. They show the checker catches the classes it was built
 for, not how often real loops miss deadlines.
 
+### Contract composition
+
+A plain contract list is a conjunction: every contract must pass.
+Real policies have other shapes. A refund is allowed with customer
+approval or with a manager override, and listing both rules as
+plain contracts demands both and blocks the legitimate override
+path. Composition factories build one contract out of others:
+
+```python
+from agent_loop_contracts import (
+    all_of, any_of, at_least, exactly_one, implies, invariant, none_of,
+)
+
+def path(key, label):
+    return invariant(
+        label,
+        lambda s: not s.get("refunded") or bool(s.get(key))
+        or "refunded without %s" % label,
+    )
+
+contracts = [
+    any_of(path("approved", "approval"), path("override", "override"),
+           name="refund_path"),
+    at_least(2, identity_ok, standing_ok, no_dispute),  # quorum
+    exactly_one(card_charged, wallet_charged),          # one method
+    none_of(account_deleted),                           # forbidden
+    implies(shipped, paid),                             # guarded rule
+]
+```
+
+- `all_of` is the grouped conjunction, one name and one combined
+  failure message naming every child that failed.
+- `any_of` needs at least one child to pass, for alternative
+  legitimate paths. The failure message names every alternative.
+- `none_of` forbids every child from passing.
+- `at_least(k, ...)` is a quorum: at least `k` children pass.
+- `exactly_one` needs one child to pass, no more and no fewer.
+- `implies(guard, requirement)` bites only when the guard passes.
+  When the guard fails, the composite passes vacuously, because
+  the rule does not apply.
+
+The factories dispatch on what they are given. Compose step
+contracts and the result is a step contract in the same phase.
+Compose trajectory contracts, such as
+`any_of(tool_before("pay", "ship"), tool_before("approve", "ship"))`,
+and the result is a trajectory contract. Either way the composite
+drops into the runner, coverage, fuzzing, and minimisation like
+any other contract, and composites nest:
+`any_of(all_of(paid, packed), override)` is a contract.
+
+Rules that keep composition honest. Step children must share one
+phase, and mixing step with trajectory contracts raises at
+construction time, because grading one child against the wrong
+input would fail quietly. Every child is evaluated with no short
+circuit, so messages are complete. Child severity is ignored
+inside a composite; the composite severity decides whether the
+runner blocks, so set severity on the composite. A child
+predicate that raises counts as that child failing, and for the
+negative forms that is not enough: `none_of`, `exactly_one`, and
+an `implies` guard must prove something did not happen, and a
+crashed predicate proves nothing, so those composites fail
+instead of passing on unknown ground. A broken guard never
+waives its requirement. `explain(state)` on a step composite, or
+`explain(records)` on a trajectory composite, returns the pass
+and fail tree, so a rejected alternative path can be read
+instead of guessed at.
+
+Read the limits honestly. Composition is boolean structure, not
+priority or fallback. `any_of` does not say which alternative
+should be preferred, and it cannot run a repair when the first
+alternative fails. A vacuous `implies` pass is a pass, so a guard
+that never holds makes the composite as vacuous as any other
+contract that never fires. Contract coverage is the tool that
+reports that.
+
+Seeded example, `python3 examples/compose.py`: a refund with
+neither approval path rolls back with both paths named, the same
+refund on the manager override alone stands, and the seeded
+cases fail 8 of 8 planted composites with 0 false positives on
+8 clean near misses, including a quorum met exactly and a guard
+that does not hold. Synthetic by construction; they show the
+composition rules behave as stated, not how often real policies
+need them.
+
 ## CLI
 
 ```bash
@@ -614,24 +700,25 @@ Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirteen faulty agents and seven
+`agent-loop-contracts bench` runs fourteen faulty agents and eight
 clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
 idempotency key, an alternating loop cycling through legal states,
-and a charge whose receipt never arrives inside its deadline.
+a charge whose receipt never arrives inside its deadline, and a
+refund taken with neither approval path.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 13 of 13 faulty scenarios |
-| Faults detected | 13 of 13 (100%) |
-| Harm prevented | 13 of 13 (100%) |
-| Rollback verified | 13 of 13 detected runs (100%) |
-| False positives | 0 of 7 clean scenarios (0%) |
+| Baseline harm stood | 14 of 14 faulty scenarios |
+| Faults detected | 14 of 14 (100%) |
+| Harm prevented | 14 of 14 (100%) |
+| Rollback verified | 14 of 14 detected runs (100%) |
+| False positives | 0 of 8 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -665,6 +752,10 @@ for evals on your own workload. The benchmark code is in
   that ends with an obligation still pending has not violated
   anything mid-run. Grade the finished trace with `finished=True`
   to read open obligations as missed.
+- Composition expresses boolean structure, not priority or
+  fallback. `any_of` does not say which alternative should be
+  preferred, and a guard that never holds makes an `implies`
+  composite pass vacuously. Contract coverage reports that case.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -676,7 +767,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-275 tests, standard library only, no network.
+312 tests, standard library only, no network.
 
 ## Roadmap
 

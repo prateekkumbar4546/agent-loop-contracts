@@ -9,7 +9,9 @@ passed vacuously. Grade side effects for exactly-once behaviour and
 replay safety. Fuzz seed states and trajectories against a
 forbidden-state oracle to find contract gaps. Hold liveness
 deadlines pending until their bound passes, then fail the step
-that confirms the miss. Diff trajectories before shipping a change.
+that confirms the miss. Compose contracts into alternatives,
+quorums, exclusions, and guarded rules. Diff trajectories before
+shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -49,6 +51,18 @@ from .contracts import (
     unchanged,
     value_in,
     value_in_range,
+)
+from .compose import (
+    CompositeContract,
+    CompositeTrajectoryContract,
+    all_of,
+    any_of,
+    at_least,
+    evaluate_composition,
+    exactly_one,
+    implies,
+    none_of,
+    seeded_composition_cases,
 )
 from .coverage import (
     ContractCoverage,
@@ -116,13 +130,15 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 __all__ = [
     "__version__",
     "BudgetDecision",
     "BudgetGovernor",
     "BudgetLimits",
+    "CompositeContract",
+    "CompositeTrajectoryContract",
     "Contract",
     "ContractCoverage",
     "Deadline",
@@ -147,6 +163,9 @@ __all__ = [
     "TrajectoryContract",
     "TrajectoryDiff",
     "Violation",
+    "all_of",
+    "any_of",
+    "at_least",
     "check_contracts",
     "check_deadlines",
     "check_trajectory",
@@ -158,16 +177,19 @@ __all__ = [
     "diff_trajectories",
     "effect_fingerprint",
     "effect_ledger",
+    "evaluate_composition",
     "evaluate_deadlines",
     "evaluate_fuzzer",
     "evaluate_idempotency",
     "evaluate_minimizer",
     "evaluate_stall_detector",
     "exactly_once",
+    "exactly_one",
     "final_state_has",
     "fuzz_contracts",
     "fuzz_trajectory",
     "idempotent_effects",
+    "implies",
     "invariant",
     "load_suite",
     "matches",
@@ -177,6 +199,7 @@ __all__ = [
     "max_steps",
     "monotonic",
     "never_tool_after",
+    "none_of",
     "no_state_cycle",
     "no_tool_cycle",
     "no_repeated_tool",
@@ -193,6 +216,7 @@ __all__ = [
     "save_suite",
     "state_fingerprint",
     "state_within",
+    "seeded_composition_cases",
     "seeded_deadline_cases",
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",

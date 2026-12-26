@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.0, 2026-12-25
+
+Contract composition: alternatives, quorums, and guarded rules.
+
+- `all_of`, `any_of`, `none_of`, `at_least(k, ...)`,
+  `exactly_one`, and `implies(guard, requirement)` build one
+  contract out of others. A plain contract list can only demand
+  that every rule pass, which blocks legitimate alternative
+  paths such as a refund on a manager override alone. The
+  factories dispatch on their children: step contracts compose
+  into a step contract in the same phase, trajectory contracts
+  into a trajectory contract, and composites nest. A composite
+  drops into the runner, coverage, fuzzing, and minimisation
+  like any other contract.
+- Failure messages name every child that failed and why. Every
+  child is evaluated with no short circuit. Child severity is
+  ignored inside a composite; the composite severity decides
+  whether the runner blocks.
+- Mixed phases and mixed step and trajectory children raise at
+  construction time instead of grading a child against the
+  wrong input. A child predicate that raises counts as that
+  child failing, and the negative forms fail on unknown ground:
+  `none_of`, `exactly_one`, and an `implies` guard cannot prove
+  something did not happen with a crashed predicate, so a
+  broken guard never waives its requirement.
+- `explain` returns the pass and fail tree for a composite, so
+  a rejected alternative path can be read instead of guessed at.
+- Seeded example in `examples/compose.py` and a composition
+  section in the CLI demo: 8 planted composites fail as
+  required, 0 false positives on 8 clean near misses. The
+  benchmark gains a refund with neither approval path scenario,
+  now 14 faulty and 8 clean.
+- 37 new tests, 312 total.
+
 ## 0.7.0, 2026-12-25
 
 Temporal deadline contracts.

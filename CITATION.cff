@@ -11,12 +11,13 @@ abstract: >-
   behaviour and replay safety, fuzzes seed states and trajectories
   against a forbidden-state oracle to find contract gaps, detects
   stalled loops cycling through legal states, holds temporal
-  deadline contracts pending until their bound passes, and diffs
-  agent trajectories.
+  deadline contracts pending until their bound passes, composes
+  contracts into alternatives, quorums, exclusions, and guarded
+  rules, and diffs agent trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.7.0
+version: 0.8.0
 date-released: 2026-12-25
 license: MIT
 keywords:
