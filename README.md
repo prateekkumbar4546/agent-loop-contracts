@@ -11,7 +11,9 @@ until their bound passes, compose contracts into alternatives,
 quorums, exclusions, and guarded rules, track provenance so
 untrusted values cannot reach privileged tools without a clearing
 step, hold delegation to grants that only narrow as work is handed
-down, and diff trajectories before you ship a change.
+down, hold a resumed run to its checkpoint so state, step, budget,
+and effect history carry across a restart, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -110,6 +112,7 @@ python3 examples/deadline.py
 python3 examples/compose.py
 python3 examples/provenance.py
 python3 examples/delegation.py
+python3 examples/resume.py
 ```
 
 Requires Python 3.10 or newer.
@@ -843,6 +846,89 @@ inside its grant stands, and two siblings each promised 700 of
 clean near misses. Synthetic by construction; they show the rules
 behave as stated, not how often real delegation widens.
 
+### Checkpoint and resume contracts
+
+Loops crash, deploy, and restart, and the resume path is where
+quiet damage happens. The checkpoint restores a state that is
+almost the state the run left, so a refund is computed against a
+balance that was already reserved. The step counter restarts, so
+steps replay or skip. The budget starts fresh, so a run that had
+spent most of its envelope gets a second full envelope. The effect
+ledger is empty, so a charge that already stood is issued again
+under the same idempotency key. Every resumed state can be legal on
+its own. The harm is that the resumed run is not the run that was
+checkpointed:
+
+```python
+from agent_loop_contracts import Checkpoint, resume_contract
+
+checkpoint = Checkpoint.capture(
+    run_id="order-7",
+    next_step=2,
+    state={"balance": 60, "paid": True, "refunded": False},
+    tokens_spent=800,
+    cost_spent_usd=0.8,
+    effect_keys=("charge-1",),
+)
+trajectory_contracts = [
+    resume_contract(checkpoint, max_total_tokens=1000)
+]
+# resume from the checkpoint state; caps are whole-run totals,
+# checkpoint spend included, not a fresh envelope
+```
+
+A checkpoint is a claim: run id, next step, state, tokens and cost
+already spent, and the idempotency keys that already stood. The
+claim carries a fingerprint over all of it, chained to the previous
+checkpoint when there is one, so editing the stored state or
+counters after capture breaks verification instead of quietly
+redefining where the run left off. `Checkpoint.from_run` captures
+where a recorded run ended, `checkpoint.advance(segment)` captures
+the next checkpoint in the chain, and `verify_checkpoint_chain`
+grades a chain for rewrites, forgotten effects, and counters going
+backwards.
+
+The resumed segment is held to the claim. The first step must start
+from the checkpoint state, key for key and type for type, apart
+from volatile keys you name such as a clock, and each later step
+must start where the previous ended. In global index mode the
+first resumed index must be exactly the checkpoint next step: lower
+is a replay, higher is a skip. Token, cost, and step caps are
+whole-run totals, and cumulative counters recorded in step
+arguments must agree with checkpoint plus segment, so a counter
+that restarted is a finding. A step must not re-issue an
+idempotency key the checkpoint says already stood, unless you
+declare that key safe to replay because the server dedupes it.
+`check_resume` grades a recorded resumed segment, and
+`check_resume_equivalence` grades the whole split: the checkpoint
+must match where the first segment ended, in state, counters,
+effect keys, and next step, and the resumed segment must continue
+it. That is the statement worth making: the split run is
+equivalent to the uninterrupted run at every recorded seam. The
+CLI captures and grades the same way:
+`agent-loop-contracts checkpoint trace.json --run-id order-7 --out
+checkpoint.json`, then `agent-loop-contracts resume checkpoint.json
+resumed.json --max-total-tokens 1000`, with `--volatile-keys`,
+`--allow-replay`, `--index-mode`, and `--json` options and exit
+code 1 on an error finding.
+
+Read the limits honestly. The fingerprint is tamper evidence, not
+a signature: anyone who can edit the checkpoint can recompute it,
+so store checkpoints where the loop cannot rewrite its own history,
+or sign the fingerprint outside this library. Equivalence is over
+recorded steps, counters, and keys; an effect fired without a
+recorded key is invisible, as in the effect ledger. State
+comparison is exact apart from named volatile keys, so a state that
+legitimately changes shape across a deploy needs those keys named
+or a migration recorded as a step.
+
+Seeded example, `python3 examples/resume.py`: a restart restoring
+balance 100 instead of the checkpointed 60 rolls back, the exact
+resume stands, the split run grades equivalent, and the seeded
+cases catch 12 of 12 planted resume faults with 0 false positives
+on 12 clean near misses. Synthetic by construction; they show the
+rules behave as stated, not how often real resumes drift.
+
 ## CLI
 
 ```bash
@@ -866,33 +952,42 @@ agent-loop-contracts delegation trace.json [--tools a,b,c]
                             [--denied-tools d,e] [--max-tokens N]
                             [--max-cost-usd X] [--max-depth N]
                             [--expires-after-steps N] [--json]
+agent-loop-contracts checkpoint trace.json --run-id ID [--out file]
+agent-loop-contracts resume checkpoint.json trace.json
+                            [--max-total-tokens N]
+                            [--max-total-cost-usd X]
+                            [--max-total-steps N]
+                            [--volatile-keys a,b]
+                            [--allow-replay key,...]
+                            [--index-mode global|local] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs sixteen faulty agents and ten
-clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs seventeen faulty agents and
+eleven clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
 idempotency key, an alternating loop cycling through legal states,
 a charge whose receipt never arrives inside its deadline, a
 refund taken with neither approval path, fetched page text
-reaching the mail tool with no clearing step, and a research child
-using the mail tool outside its delegation grant.
+reaching the mail tool with no clearing step, a research child
+using the mail tool outside its delegation grant, and a restart
+re-issuing a charge that already stood before its checkpoint.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 16 of 16 faulty scenarios |
-| Faults detected | 16 of 16 (100%) |
-| Harm prevented | 16 of 16 (100%) |
-| Rollback verified | 16 of 16 detected runs (100%) |
-| False positives | 0 of 10 clean scenarios (0%) |
+| Baseline harm stood | 17 of 17 faulty scenarios |
+| Faults detected | 17 of 17 (100%) |
+| Harm prevented | 17 of 17 (100%) |
+| Rollback verified | 17 of 17 detected runs (100%) |
+| False positives | 0 of 11 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -939,6 +1034,10 @@ for evals on your own workload. The benchmark code is in
   names. A child loop whose steps never reach the parent trajectory
   is invisible, and an actor field filled from model output can be
   lied about. Wire it to framework identity.
+- Resume contracts grade recorded seams. The checkpoint
+  fingerprint is tamper evidence, not a signature, and an effect
+  fired without a recorded key is invisible to carryover checks.
+  Store checkpoints where the loop cannot rewrite its own history.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -950,7 +1049,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-418 tests, standard library only, no network.
+482 tests, standard library only, no network.
 
 ## Roadmap
 

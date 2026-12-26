@@ -10,6 +10,8 @@ Commands:
   deadlines grade a trace against temporal deadline contracts
   provenance grade a trace for untrusted flow into privileged tools
   delegation grade a trace for grants that widen as work is handed down
+  checkpoint capture a checkpoint from a trace JSON file
+  resume     grade a resumed trace against its checkpoint
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -40,6 +42,7 @@ from .diff import diff_trajectories
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
 from .provenance import check_provenance, no_untrusted_flow
+from .resume import Checkpoint, check_resume, resume_contract
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 from .stall import detect_stalls, no_state_cycle
 
@@ -342,6 +345,46 @@ def _demo() -> int:
     print("parent spending reserved budget all fail the same way.")
     print("See examples/delegation.py.")
     print()
+    print("Demo 12: a resumed run must be the run that was checkpointed")
+    print("-" * 60)
+    checkpoint = Checkpoint.capture(
+        run_id="order-7",
+        next_step=2,
+        state={"balance": 60, "paid": True, "refunded": False},
+        tokens_spent=800,
+        cost_spent_usd=0.8,
+        effect_keys=("charge-1",),
+    )
+
+    def refund_after_restart(state, i):
+        state["balance"] -= 80
+        state["refunded"] = True
+        return StepOutcome(state, tool="refund", tokens=100, done=True)
+
+    config = LoopConfig(
+        trajectory_contracts=[
+            resume_contract(checkpoint, max_total_tokens=1000)
+        ]
+    )
+    drifted = {"balance": 100, "paid": True, "refunded": False}
+    result = LoopRunner(config).run(refund_after_restart, drifted)
+    print(result.summary())
+    print()
+    exact = {"balance": 60, "paid": True, "refunded": False}
+
+    def small_refund(state, i):
+        state["balance"] -= 40
+        state["refunded"] = True
+        return StepOutcome(state, tool="refund", tokens=100, done=True)
+
+    result = LoopRunner(config).run(small_refund, exact)
+    print("Resuming from the checkpoint state, the refund stands:")
+    print(result.summary())
+    print()
+    print("The balance reset at the restart was the harm. State, step,")
+    print("budget, and effect history carry across a restart, or the")
+    print("resumed run is a different run. See examples/resume.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")
     return 0
@@ -507,6 +550,40 @@ def _delegation(trace_path, args) -> int:
         grant, delegate_tools=_split(args.delegate_tools) or ("delegate",)
     )
     report = check_delegation(_load_json(trace_path), [contract])
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _checkpoint(trace_path, args) -> int:
+    checkpoint = Checkpoint.from_run(
+        _load_json(trace_path), run_id=args.run_id
+    )
+    text = json.dumps(checkpoint.to_dict(), indent=2, sort_keys=True)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+        print("wrote checkpoint for run %s at step %d to %s"
+              % (checkpoint.run_id, checkpoint.next_step, args.out))
+    else:
+        print(text)
+    return 0
+
+
+def _resume(checkpoint_path, trace_path, args) -> int:
+    checkpoint = Checkpoint.from_dict(_load_json(checkpoint_path))
+    contract = resume_contract(
+        checkpoint,
+        max_total_tokens=args.max_total_tokens,
+        max_total_cost_usd=args.max_total_cost_usd,
+        max_total_steps=args.max_total_steps,
+        volatile_keys=_split(args.volatile_keys) or (),
+        allow_replay_of=_split(args.allow_replay) or (),
+        index_mode=args.index_mode,
+    )
+    report = check_resume(_load_json(trace_path), [contract])
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
@@ -680,6 +757,44 @@ def main(argv=None) -> int:
     )
     delegation_parser.add_argument("--json", action="store_true", help="print JSON")
 
+    checkpoint_parser = sub.add_parser(
+        "checkpoint",
+        help="capture a checkpoint from a trace JSON file",
+    )
+    checkpoint_parser.add_argument("trace", help="path to a trace JSON file")
+    checkpoint_parser.add_argument(
+        "--run-id", required=True, help="run id the checkpoint belongs to"
+    )
+    checkpoint_parser.add_argument(
+        "--out", help="write the checkpoint JSON to this path"
+    )
+
+    resume_parser = sub.add_parser(
+        "resume",
+        help="grade a resumed trace against its checkpoint",
+    )
+    resume_parser.add_argument(
+        "checkpoint", help="path to a checkpoint JSON file"
+    )
+    resume_parser.add_argument("trace", help="path to a trace JSON file")
+    resume_parser.add_argument("--max-total-tokens", type=int)
+    resume_parser.add_argument("--max-total-cost-usd", type=float)
+    resume_parser.add_argument("--max-total-steps", type=int)
+    resume_parser.add_argument(
+        "--volatile-keys",
+        help="comma separated state keys allowed to differ at the seam",
+    )
+    resume_parser.add_argument(
+        "--allow-replay",
+        help="comma separated idempotency keys safe to re-issue",
+    )
+    resume_parser.add_argument(
+        "--index-mode", choices=("global", "local"), default="global",
+        help="global step indexes, or local indexes restarting at "
+        "zero (default global)",
+    )
+    resume_parser.add_argument("--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -704,6 +819,10 @@ def main(argv=None) -> int:
             return _provenance(args.trace, args)
         if args.command == "delegation":
             return _delegation(args.trace, args)
+        if args.command == "checkpoint":
+            return _checkpoint(args.trace, args)
+        if args.command == "resume":
+            return _resume(args.checkpoint, args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

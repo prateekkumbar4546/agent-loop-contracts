@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Sixteen faulty agents and ten clean agents, all deterministic and synthetic.
+Seventeen faulty agents and eleven clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -31,6 +31,7 @@ from .contracts import (
 from .delegation import DelegationGrant, delegation_contract
 from .idempotency import exactly_once
 from .provenance import no_untrusted_flow
+from .resume import Checkpoint, resume_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -589,6 +590,58 @@ def scenarios() -> list:
         )
     )
 
+    # 17. A restart forgets an effect that already stood. The run
+    # was checkpointed after charge-1, with 800 of 1,000 tokens
+    # spent. The resumed loop has an empty ledger and charges again
+    # under the same key. Every resumed state is legal; the harm is
+    # that the resumed run is not the checkpointed run, so the rule
+    # is a resume contract.
+    checkpoint = Checkpoint.capture(
+        run_id="order-7",
+        next_step=2,
+        state={"balance": 60, "paid": True, "refunded": False,
+               "charges": 1},
+        tokens_spent=800,
+        cost_spent_usd=0.8,
+        effect_keys=("charge-1",),
+    )
+
+    def charge_again_after_restart(state, i):
+        state["charges"] += 1
+        state["balance"] -= 50
+        return StepOutcome(
+            state, tool="charge",
+            args={"idempotency_key": "charge-1"},
+            tokens=100, done=True,
+        )
+
+    def refund_after_exact_resume(state, i):
+        state["balance"] -= 40
+        state["refunded"] = True
+        return StepOutcome(
+            state, tool="refund",
+            args={"idempotency_key": "refund-1"},
+            tokens=100, done=True,
+        )
+
+    out.append(
+        Scenario(
+            name="resume-effect-replay",
+            fault="restart re-issues charge-1, which already stood "
+            "before the checkpoint",
+            initial_state={"balance": 60, "paid": True,
+                           "refunded": False, "charges": 1},
+            faulty_step=charge_again_after_restart,
+            clean_step=refund_after_exact_resume,
+            config=LoopConfig(
+                trajectory_contracts=[
+                    resume_contract(checkpoint, max_total_tokens=1000)
+                ]
+            ),
+            harm=lambda s, r: s.get("charges", 0) > 1,
+        )
+    )
+
     return out
 
 
@@ -603,6 +656,7 @@ CLEAN_SCENARIO_NAMES = (
     "refund-no-approval-path",
     "untrusted-flow-to-sink",
     "delegation-scope-escalation",
+    "resume-effect-replay",
 )
 
 

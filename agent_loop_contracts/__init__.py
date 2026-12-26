@@ -13,7 +13,9 @@ that confirms the miss. Compose contracts into alternatives,
 quorums, exclusions, and guarded rules. Track provenance so
 untrusted values cannot reach privileged tools without a clearing
 step. Hold delegation to grants that only narrow, with sibling
-budget reservations checked against the parent envelope. Diff
+budget reservations checked against the parent envelope. Hold a
+resumed run to its checkpoint, so state, step, budget, and effect
+history carry across a restart instead of resetting. Diff
 trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -143,6 +145,19 @@ from .stall import (
     seeded_stall_cases,
     state_fingerprint,
 )
+from .resume import (
+    Checkpoint,
+    ResumeContract,
+    ResumeFinding,
+    ResumeReport,
+    check_resume,
+    check_resume_equivalence,
+    evaluate_resume,
+    resume_contract,
+    seeded_resume_cases,
+    checkpoint_state_fingerprint,
+    verify_checkpoint_chain,
+)
 from .runtime import (
     LoopConfig,
     LoopRunner,
@@ -152,13 +167,14 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 __all__ = [
     "__version__",
     "BudgetDecision",
     "BudgetGovernor",
     "BudgetLimits",
+    "Checkpoint",
     "CompositeContract",
     "CompositeTrajectoryContract",
     "Contract",
@@ -183,6 +199,9 @@ __all__ = [
     "ProvenanceContract",
     "ProvenanceFinding",
     "ProvenanceReport",
+    "ResumeContract",
+    "ResumeFinding",
+    "ResumeReport",
     "RunResult",
     "StepOutcome",
     "StallFinding",
@@ -196,9 +215,12 @@ __all__ = [
     "any_of",
     "at_least",
     "check_contracts",
+    "checkpoint_state_fingerprint",
     "check_deadlines",
     "check_delegation",
     "check_provenance",
+    "check_resume",
+    "check_resume_equivalence",
     "check_trajectory",
     "compile_minimized",
     "compile_suite",
@@ -216,6 +238,7 @@ __all__ = [
     "evaluate_idempotency",
     "evaluate_minimizer",
     "evaluate_provenance",
+    "evaluate_resume",
     "evaluate_stall_detector",
     "exactly_once",
     "exactly_one",
@@ -245,6 +268,7 @@ __all__ = [
     "replay_safety",
     "requires_keys",
     "responds_within",
+    "resume_contract",
     "run_eval_case",
     "run_loop",
     "run_suite",
@@ -257,12 +281,14 @@ __all__ = [
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",
     "seeded_provenance_cases",
+    "seeded_resume_cases",
     "seeded_stall_cases",
     "suite_coverage",
     "tool_at_most",
     "tool_before",
     "tool_by_tokens",
     "tool_within",
+    "verify_checkpoint_chain",
     "total_tokens_at_most",
     "unchanged",
     "value_in",

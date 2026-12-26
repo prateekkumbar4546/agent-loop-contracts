@@ -16,11 +16,13 @@ abstract: >-
   rules, tracks provenance so untrusted values cannot reach
   privileged tools without a clearing step, holds delegation to
   grants that only narrow with sibling budget reservations checked
-  against the parent envelope, and diffs agent trajectories.
+  against the parent envelope, holds a resumed run to its
+  checkpoint so state, step, budget, and effect history carry
+  across a restart, and diffs agent trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.10.0
+version: 0.11.0
 date-released: 2026-12-26
 license: MIT
 keywords:

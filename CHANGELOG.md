@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.11.0, 2026-12-26
+
+Checkpoint and resume contracts: a resumed run is the same run.
+
+- `Checkpoint` is a claim about a run at a point in it: run id,
+  next step, state, tokens and cost already spent, and the
+  idempotency keys of effects that already stood. The claim
+  carries a fingerprint over all of it, chained to the previous
+  checkpoint fingerprint, so editing stored state or counters
+  after capture breaks verification. `Checkpoint.from_run` captures
+  where a recorded run ended, `checkpoint.advance(segment)`
+  captures the next checkpoint in the chain, and checkpoints
+  serialise with `to_dict` and `Checkpoint.from_dict`, unknown
+  fields rejected.
+- `resume_contract(checkpoint)` is a trajectory contract over the
+  resumed segment. The first step must start from the checkpoint
+  state, key for key and type for type, apart from named volatile
+  keys, and each later step must start where the previous ended.
+  In global index mode the first resumed index must be exactly
+  the checkpoint next step, lower is a replay and higher is a
+  skip; local mode offsets runner indexes that restart at zero.
+- Budget and effect history carry across the restart. Token, cost,
+  and step caps are whole-run totals with checkpoint spend
+  included, cumulative counters recorded in step arguments must
+  agree with checkpoint plus segment, and a step must not
+  re-issue an idempotency key the checkpoint says already stood
+  unless that key is declared safe to replay. A step recording a
+  different run id is a finding. `check_resume` grades a recorded
+  resumed segment without re-running it.
+- `check_resume_equivalence` grades the whole split: the
+  checkpoint must match where the first segment ended in state,
+  counters, effect keys, and next step, and the resumed segment
+  must continue it. `verify_checkpoint_chain` grades a chain for
+  broken links, forgotten effects, and counters going backwards.
+  The fingerprint is tamper evidence, not a signature; that limit
+  is stated in the module and the README.
+- CLI gains `checkpoint` and `resume` commands for trace and
+  checkpoint JSON files, with `--max-total-tokens`,
+  `--max-total-cost-usd`, `--max-total-steps`, `--volatile-keys`,
+  `--allow-replay`, `--index-mode`, and `--json`. Exit code is 1
+  on an error finding. The demo gains a resume section.
+- Seeded example in `examples/resume.py`: a restart restoring
+  balance 100 instead of the checkpointed 60 rolls back, the exact
+  resume stands, and the split run grades equivalent. The seeded
+  cases catch 12 planted resume faults, 0 false positives on 12
+  clean near misses. The benchmark gains a resume effect replay
+  scenario, now 17 faulty and 11 clean.
+- 64 new tests, 482 total.
+
 ## 0.10.0, 2026-12-26
 
 Delegation contracts: authority may only narrow as work is handed
