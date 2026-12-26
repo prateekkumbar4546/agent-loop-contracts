@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.7.0, 2026-12-25
+
+Temporal deadline contracts.
+
+- `tool_within`, `state_within`, `responds_within`, and
+  `tool_by_tokens` are liveness contracts with a bound: a plan
+  inside the first steps, an approval state by a step, a receipt
+  within steps of every charge, approval before token spend
+  passes a bound. Each returns a `Deadline`, which is a
+  trajectory contract, so the runner grades it after every step.
+- A deadline is pending, satisfied, or violated, and pending is
+  not a violation. The contract fails only at the first step
+  that proves the bound was missed, so a loop is allowed to run
+  while its obligation is still open and stops at the confirming
+  step instead of the budget limit. A response exactly on its
+  due step is on time. One response may satisfy several open
+  obligations, a response before the trigger counts for nothing,
+  and a trigger that never fires is reported vacuous.
+  `state_within` keeps types distinct. `tool_by_tokens` counts
+  the satisfying step itself and landing exactly on the bound
+  passes.
+- `check_deadlines` grades a recorded run, trace, or record list
+  without re-running anything, reporting pending as pending.
+  With `finished=True`, an obligation still open at the end of a
+  completed run counts as missed. Deadlines serialise with
+  `to_dict` and `Deadline.from_dict`.
+- CLI gains a `deadlines` command for trace files, with
+  repeatable `--tool-within`, `--responds`, `--state-within`,
+  and `--tool-by-tokens` specs, plus `--finished` and `--json`.
+  Exit code is 1 on a violated deadline. The demo gains a
+  deadline section.
+- Seeded example in `examples/deadline.py`: a charge with no
+  receipt stops at step 3 after 2,000 tokens charged. The seeded
+  cases detect 8 planted misses, 0 false positives on 8 clean
+  trajectories. The benchmark gains a missed receipt deadline
+  scenario, now 13 faulty and 7 clean.
+- 32 new tests, 275 total.
+
 ## 0.6.0, 2026-12-25
 
 Stall and cycle detection.

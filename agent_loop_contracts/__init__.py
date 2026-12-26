@@ -7,8 +7,9 @@ eval cases. Shrink a failing trace to a 1-minimal counterexample.
 Report which contracts a suite actually exercised, and which only
 passed vacuously. Grade side effects for exactly-once behaviour and
 replay safety. Fuzz seed states and trajectories against a
-forbidden-state oracle to find contract gaps. Diff trajectories
-before shipping a change.
+forbidden-state oracle to find contract gaps. Hold liveness
+deadlines pending until their bound passes, then fail the step
+that confirms the miss. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -55,6 +56,18 @@ from .coverage import (
     SuiteCoverageReport,
     contract_coverage,
     suite_coverage,
+)
+from .deadline import (
+    Deadline,
+    DeadlineFinding,
+    DeadlineReport,
+    check_deadlines,
+    evaluate_deadlines,
+    responds_within,
+    seeded_deadline_cases,
+    state_within,
+    tool_by_tokens,
+    tool_within,
 )
 from .diff import TrajectoryDiff, diff_trajectories
 from .fuzz import (
@@ -103,7 +116,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "__version__",
@@ -112,6 +125,9 @@ __all__ = [
     "BudgetLimits",
     "Contract",
     "ContractCoverage",
+    "Deadline",
+    "DeadlineFinding",
+    "DeadlineReport",
     "CoverageReport",
     "EffectFinding",
     "EffectLedger",
@@ -132,6 +148,7 @@ __all__ = [
     "TrajectoryDiff",
     "Violation",
     "check_contracts",
+    "check_deadlines",
     "check_trajectory",
     "compile_minimized",
     "compile_suite",
@@ -141,6 +158,7 @@ __all__ = [
     "diff_trajectories",
     "effect_fingerprint",
     "effect_ledger",
+    "evaluate_deadlines",
     "evaluate_fuzzer",
     "evaluate_idempotency",
     "evaluate_minimizer",
@@ -168,17 +186,22 @@ __all__ = [
     "pre",
     "replay_safety",
     "requires_keys",
+    "responds_within",
     "run_eval_case",
     "run_loop",
     "run_suite",
     "save_suite",
     "state_fingerprint",
+    "state_within",
+    "seeded_deadline_cases",
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",
     "seeded_stall_cases",
     "suite_coverage",
     "tool_at_most",
     "tool_before",
+    "tool_by_tokens",
+    "tool_within",
     "total_tokens_at_most",
     "unchanged",
     "value_in",

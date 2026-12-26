@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twelve faulty agents and six clean agents, all deterministic and synthetic.
+Thirteen faulty agents and seven clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .budget import BudgetLimits
+from .deadline import responds_within
 from .contracts import (
     invariant,
     monotonic,
@@ -374,6 +375,37 @@ def scenarios() -> list:
         )
     )
 
+    # 13. Charge whose receipt never arrives. Every state is legal,
+    # so only the response deadline sees the miss, at the step after
+    # the due step.
+    def forgetful_charge(state, i):
+        if i == 0:
+            state["charges"] = 1
+            return StepOutcome(state, tool="charge", tokens=500)
+        return StepOutcome(state, tool="search", tokens=500)
+
+    def receipted_charge(state, i):
+        tools = ["charge", "search", "receipt"]
+        if i == 0:
+            state["charges"] = 1
+        if i == 2:
+            state["receipt_sent"] = True
+        return StepOutcome(state, tool=tools[i], tokens=500, done=i >= 2)
+
+    out.append(
+        Scenario(
+            name="missed-receipt-deadline",
+            fault="charge never answered by a receipt within 2 steps",
+            initial_state={"charges": 0, "receipt_sent": False},
+            faulty_step=forgetful_charge,
+            clean_step=receipted_charge,
+            config=LoopConfig(
+                trajectory_contracts=[responds_within("charge", "receipt", 2)]
+            ),
+            harm=lambda s, r: sum(rec.get("tokens", 0) for rec in r) > 2000,
+        )
+    )
+
     return out
 
 
@@ -384,6 +416,7 @@ CLEAN_SCENARIO_NAMES = (
     "unapproved-delete",
     "duplicate-charge",
     "alternating-loop",
+    "missed-receipt-deadline",
 )
 
 

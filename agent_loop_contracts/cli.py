@@ -7,6 +7,7 @@ Commands:
   diff     diff two trace JSON files
   effects  grade a trace for duplicate side effects and replay safety
   stall    grade a trace for stalled loops cycling through legal states
+  deadlines grade a trace against temporal deadline contracts
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -24,6 +25,13 @@ from .budget import BudgetLimits
 from .compiler import compile_suite, save_suite
 from .contracts import invariant, non_negative, post, tool_before, unchanged
 from .coverage import contract_coverage
+from .deadline import (
+    check_deadlines,
+    responds_within,
+    state_within,
+    tool_by_tokens,
+    tool_within,
+)
 from .diff import diff_trajectories
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
@@ -157,6 +165,25 @@ def _demo() -> int:
     print("state confirms the cycle, instead of at the budget limit.")
     print("See examples/stall.py.")
     print()
+    print("Demo 8: a charge whose receipt never arrives")
+    print("-" * 60)
+
+    def forgetful(state, i):
+        if i == 0:
+            state["charges"] = 1
+            return StepOutcome(state, tool="charge", tokens=500)
+        return StepOutcome(state, tool="search", tokens=500)
+
+    deadline = responds_within("charge", "receipt", 2)
+    config = LoopConfig(max_steps=20, trajectory_contracts=[deadline])
+    result = LoopRunner(config).run(forgetful, {"charges": 0})
+    print(result.summary())
+    print()
+    print("Every state was legal. The deadline was pending for two")
+    print("steps, then the step after the due step confirmed the")
+    print("miss. Pending is not violated, which is why the loop was")
+    print("allowed to run at all. See examples/deadline.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
     print("  agent-loop-contracts compile trace.json --out suite.json")
     return 0
@@ -236,6 +263,60 @@ def _stall(trace_path, ignore_keys, progress_key, max_repeats, as_json) -> int:
     return 1 if report.stalled else 0
 
 
+def _parse_deadlines(args) -> list:
+    deadlines = []
+    for spec in args.tool_within or []:
+        tool, sep, bound = spec.rpartition(":")
+        if not sep:
+            raise ValueError("--tool-within wants tool:steps, got %r" % spec)
+        deadlines.append(tool_within(tool, int(bound)))
+    for spec in args.responds or []:
+        parts = spec.split(":")
+        if len(parts) != 3:
+            raise ValueError(
+                "--responds wants trigger:response:steps, got %r" % spec
+            )
+        deadlines.append(responds_within(parts[0], parts[1], int(parts[2])))
+    for spec in args.state_within or []:
+        head, sep, bound = spec.rpartition(":")
+        key, eq, raw = head.partition("=")
+        if not sep or not eq:
+            raise ValueError(
+                "--state-within wants key=value:steps, got %r" % spec
+            )
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = raw
+        deadlines.append(state_within(key, value, int(bound)))
+    for spec in args.tool_by_tokens or []:
+        tool, sep, bound = spec.rpartition(":")
+        if not sep:
+            raise ValueError(
+                "--tool-by-tokens wants tool:tokens, got %r" % spec
+            )
+        deadlines.append(tool_by_tokens(tool, int(bound)))
+    if not deadlines:
+        raise ValueError(
+            "name at least one deadline: --tool-within, --responds, "
+            "--state-within, or --tool-by-tokens"
+        )
+    return deadlines
+
+
+def _deadlines(trace_path, args) -> int:
+    report = check_deadlines(
+        _load_json(trace_path),
+        _parse_deadlines(args),
+        finished=args.finished,
+    )
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -307,6 +388,42 @@ def main(argv=None) -> int:
     )
     stall_parser.add_argument("--json", action="store_true", help="print JSON")
 
+    deadlines_parser = sub.add_parser(
+        "deadlines",
+        help="grade a trace JSON file against deadline contracts",
+    )
+    deadlines_parser.add_argument("trace", help="path to a trace JSON file")
+    deadlines_parser.add_argument(
+        "--tool-within",
+        action="append",
+        metavar="TOOL:STEPS",
+        help="tool must run within the first STEPS graded steps",
+    )
+    deadlines_parser.add_argument(
+        "--responds",
+        action="append",
+        metavar="TRIGGER:RESPONSE:STEPS",
+        help="every trigger needs a response within STEPS steps",
+    )
+    deadlines_parser.add_argument(
+        "--state-within",
+        action="append",
+        metavar="KEY=VALUE:STEPS",
+        help="a state with KEY equal to VALUE (JSON) within STEPS steps",
+    )
+    deadlines_parser.add_argument(
+        "--tool-by-tokens",
+        action="append",
+        metavar="TOOL:TOKENS",
+        help="tool must run before spend passes TOKENS",
+    )
+    deadlines_parser.add_argument(
+        "--finished",
+        action="store_true",
+        help="the run is over, so an open obligation counts as missed",
+    )
+    deadlines_parser.add_argument("--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -325,6 +442,8 @@ def main(argv=None) -> int:
                 args.max_repeats,
                 args.json,
             )
+        if args.command == "deadlines":
+            return _deadlines(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

@@ -6,7 +6,8 @@ compile failure traces into regression evals, shrink a failing trace
 to a minimal counterexample, report which contracts a suite actually
 exercised, grade side effects for exactly-once behaviour, fuzz seed
 states and trajectories for contract gaps, detect stalled loops
-cycling through legal states, and diff trajectories before you ship
+cycling through legal states, hold temporal deadlines pending
+until their bound passes, and diff trajectories before you ship
 a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -102,6 +103,7 @@ python3 examples/coverage.py
 python3 examples/idempotency.py
 python3 examples/fuzz.py
 python3 examples/stall.py
+python3 examples/deadline.py
 ```
 
 Requires Python 3.10 or newer.
@@ -514,6 +516,82 @@ a refinement loop whose progress key moves. Synthetic records,
 planted stalls. They show the detector catches the classes it was
 built for, not how often real loops stall.
 
+### Temporal deadline contracts
+
+Most contracts here are safety rules: a bad state must never stand.
+Deadlines are the other half, liveness with a bound. Something good
+must happen, and it must happen soon: a receipt after a charge,
+approval before the research budget is gone, a plan inside the
+first few steps instead of after ten searches.
+
+```python
+from agent_loop_contracts import (
+    check_deadlines, responds_within, state_within,
+    tool_by_tokens, tool_within,
+)
+
+trajectory_contracts = [
+    responds_within("charge", "receipt", 2),  # receipt due in 2 steps
+    tool_within("plan", 3),                    # plan in first 3 steps
+    state_within("approved", True, 5),         # approval state by step 5
+    tool_by_tokens("approve", 20_000),         # approve before spend
+]
+print(check_deadlines(result, trajectory_contracts, finished=True).summary())
+```
+
+A deadline has three states, and keeping them apart is the point.
+Pending means the bound has not passed, and pending is not a
+violation. The runner grades after every step, so a rule that
+failed while merely pending would stop every loop at step zero.
+Satisfied means the required tool ran, or the required state
+stood, inside the bound, with a response landing exactly on its
+due step counting as on time. Violated means the bound passed
+with the obligation still open, and the contract fails at the
+first step that proves the miss, so the runner stops there
+instead of at the budget limit.
+
+Each `responds_within` trigger opens its own obligation. One
+response may satisfy several open obligations, the way one batch
+receipt can cover two charges, and a response before the trigger
+counts for nothing. A run where the trigger never fires satisfies
+the rule vacuously, and the report says vacuous instead of
+pretending the rule was exercised. `state_within` keeps types
+distinct, so `1` does not satisfy a deadline for `True`.
+`tool_by_tokens` counts the satisfying step itself, and landing
+exactly on the bound passes.
+
+Grade a recorded run, trace, or record list with `check_deadlines`,
+which reports pending obligations as pending. Denied, violated,
+and errored steps are excluded by default since their state never
+stood, which includes the step that confirmed a miss, so grade a
+completed run with `finished=True`: once nothing more can arrive,
+an open obligation is a missed one. The CLI grades trace files
+the same way: `agent-loop-contracts deadlines trace.json
+--responds charge:receipt:2 --finished`, with `--tool-within`,
+`--state-within`, `--tool-by-tokens`, and `--json` options and
+exit code 1 on a violated deadline.
+
+Read the limits honestly. Deadlines count graded steps, not wall
+time, so a slow step and a fast step age a deadline equally unless
+you use the token bound. A loop that ends before its deadline
+with the obligation open has not violated anything the runner can
+see mid-run, because pending is not violated. That is the
+`finished=True` reading, and it is yours to apply. A shared
+response satisfying two triggers is a modelling choice, stated
+above, not a fact about your receipt tool. If each charge needs
+its own receipt, that is an exactly-once question, and the effect
+ledger is the tool for it.
+
+Seeded example, `python3 examples/deadline.py`: a charge with no
+receipt stops at step 3, the step after the due step, after 2,000
+tokens charged, instead of searching until the step cap. The
+seeded cases detect 8 of 8 planted misses with 0 false positives
+on 8 clean trajectories, including a response on its due step, a
+deadline still pending, a trigger that never fires, and spend
+landing exactly on the token bound. Synthetic records, planted
+misses. They show the checker catches the classes it was built
+for, not how often real loops miss deadlines.
+
 ## CLI
 
 ```bash
@@ -525,29 +603,35 @@ agent-loop-contracts effects trace.json [--tools a,b] [--key-aware a,b]
                             [--require-key] [--replay] [--json]
 agent-loop-contracts stall trace.json [--ignore-keys a,b]
                             [--progress-key key] [--max-repeats N] [--json]
+agent-loop-contracts deadlines trace.json [--tool-within tool:steps]
+                            [--responds trigger:response:steps]
+                            [--state-within key=value:steps]
+                            [--tool-by-tokens tool:tokens]
+                            [--finished] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twelve faulty agents and six clean
-agents. Each faulty agent plants one known fault: negative balance,
-missing receipt, token overrun, cost overrun, repeated tool, ship before
-pay, unapproved delete, state type corruption, progress regression, a
-per-tool cap breach, a duplicate charge under one idempotency key, and
-an alternating loop cycling through legal states.
+`agent-loop-contracts bench` runs thirteen faulty agents and seven
+clean agents. Each faulty agent plants one known fault: negative
+balance, missing receipt, token overrun, cost overrun, repeated tool,
+ship before pay, unapproved delete, state type corruption, progress
+regression, a per-tool cap breach, a duplicate charge under one
+idempotency key, an alternating loop cycling through legal states,
+and a charge whose receipt never arrives inside its deadline.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 12 of 12 faulty scenarios |
-| Faults detected | 12 of 12 (100%) |
-| Harm prevented | 12 of 12 (100%) |
-| Rollback verified | 12 of 12 detected runs (100%) |
-| False positives | 0 of 6 clean scenarios (0%) |
+| Baseline harm stood | 13 of 13 faulty scenarios |
+| Faults detected | 13 of 13 (100%) |
+| Harm prevented | 13 of 13 (100%) |
+| Rollback verified | 13 of 13 detected runs (100%) |
+| False positives | 0 of 7 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -577,6 +661,10 @@ for evals on your own workload. The benchmark code is in
   test harness need a different replay path.
 - Token and cost accounting trusts the numbers your step function
   reports. Wire them to your provider usage data.
+- Deadline contracts count graded steps, not wall time, and a loop
+  that ends with an obligation still pending has not violated
+  anything mid-run. Grade the finished trace with `finished=True`
+  to read open obligations as missed.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -588,7 +676,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-243 tests, standard library only, no network.
+275 tests, standard library only, no network.
 
 ## Roadmap
 
