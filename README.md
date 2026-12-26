@@ -12,8 +12,9 @@ quorums, exclusions, and guarded rules, track provenance so
 untrusted values cannot reach privileged tools without a clearing
 step, hold delegation to grants that only narrow as work is handed
 down, hold a resumed run to its checkpoint so state, step, budget,
-and effect history carry across a restart, and diff trajectories
-before you ship a change.
+and effect history carry across a restart, hold parallel branches
+forked from one checkpoint to a deterministic join verdict, and
+diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -113,6 +114,7 @@ python3 examples/compose.py
 python3 examples/provenance.py
 python3 examples/delegation.py
 python3 examples/resume.py
+python3 examples/fork_join.py
 ```
 
 Requires Python 3.10 or newer.
@@ -929,6 +931,125 @@ cases catch 12 of 12 planted resume faults with 0 false positives
 on 12 clean near misses. Synthetic by construction; they show the
 rules behave as stated, not how often real resumes drift.
 
+### Fork-join branch contracts
+
+A loop forks from a checkpoint, two or more branches work in
+parallel, and then somebody joins the results. Each branch state
+can be legal on its own and the join can still be wrong. Both
+branches rewrote the balance from the same starting value, so
+whichever write lands last silently discards the other. One branch
+decided from a value the other branch was busy replacing. Both
+branches issued the same charge under one idempotency key. Or the
+join added up branch budget counters that each already included
+the shared pre-fork spend, counting that spend once per branch:
+
+```python
+from agent_loop_contracts import Branch, join_branches
+
+verdict = join_branches(
+    checkpoint,
+    [
+        Branch("left", writes={"balance": 80}, tokens=100,
+               cumulative_tokens=900),
+        Branch("right", writes={"balance": 70}, tokens=150,
+               cumulative_tokens=950),
+    ],
+    max_total_tokens=1000,
+    claimed_total_tokens=1850,
+)
+print(verdict.summary())
+# verdict: reject
+#   [error/write_write] branches left, right write key 'balance'
+#   from base 100 to different values: left=80, right=70 ...
+#   [error/budget_double_count] claimed joined tokens total 1850
+#   double counts the shared base spend 800 across 2 branches;
+#   the correct total, base counted once, is 1050
+```
+
+A `Branch` records what one branch did: its final writes against
+the fork point (`DELETED` for a removed key), the keys it read and
+the values it observed, its side effects, and its branch-local
+spend. Build branches explicitly, from a final state, or from
+recorded steps, where writes, declared reads, effect keys, and
+spend are derived from the records. The base is a state dict or a
+`Checkpoint`, whose state, spend, and already-standing effect
+keys carry into the join. The verdict is deterministic, branch
+order does not change it, and it has three outcomes. `clean`
+carries the merged state and whole-run spend with the base
+counted once. `conflict` means the branches cannot all stand,
+with findings naming the branches, the key, and the values each
+side holds. `reject` means the join itself is not well formed: a
+branch did not fork from the claimed base, a checkpoint
+fingerprint does not verify, a claimed total double counts, or a
+claimed merged state is not the merge of these branches.
+
+The checks. Write-write: two branches writing one key to
+different final values conflict, the same value converges and
+merges once, and deleting a key another branch rewrites
+conflicts. A key declared in `commutative_keys` merges by delta
+instead, base 100 with branches ending at 80 and 90 merging to
+70, and a `prefer` map names the branch whose write wins a key,
+with the resolution recorded rather than silent. Read-write: a
+branch that read a key at its base value while another branch
+rewrote it decided from a state the join replaces, an error by
+default, a warning or ignored under policy, exempt for
+`shared_read_keys`. A branch that observed a value that never
+stood in the base or its own writes read across the fork, or read
+a state nobody recorded. Effects: one idempotency key issued by
+two branches is a duplicate, one key naming two operations is a
+key conflict even when deduped, a key the checkpoint says
+already stood must not be re-issued, and identical unkeyed
+declared effects across branches are duplicates with no key to
+tell a retry from a second intended effect. Keys declared in
+`deduped_effect_keys` merge as a recorded safe retry. Budget:
+caps are whole-run totals with base spend counted once, branch
+counters reporting whole-run cumulative spend are converted by
+subtracting the base once, a cumulative counter below the base
+spend is a budget reset, a claimed join total that adds the
+cumulative counters together is named as double counting with
+both totals in the finding, and a step id recorded by two
+branches is one step counted twice.
+
+`fork_join_contract(base)` packages the check as a trajectory
+contract over an interleaved trace, where each step names its
+branch and declares its writes and reads in its arguments.
+Irreversible findings, a duplicate effect, a stale read, spend
+past the cap, fail as soon as they are provable. A write-write
+conflict is only final at the join step, because a branch may
+still overwrite its value to converge, so that verdict lands when
+a join tool runs; the join step may declare the merged state and
+claimed totals it stands behind, and both are graded. The CLI
+grades the same join from a JSON file: `agent-loop-contracts
+fork-join join.json --max-total-tokens 1000`, with
+`--commutative-keys`, `--shared-read-keys`,
+`--deduped-effect-keys`, `--volatile-keys`, `--read-write`, and
+`--json` options and exit code 1 on a conflict or reject verdict.
+The file carries `base_state` or `checkpoint`, `branches` as a
+name-to-spec mapping or a list, and optional claimed totals and
+claimed merged state.
+
+Read the limits honestly. This grades recorded writes, reads,
+effects, and spend. A read a branch does not declare is
+invisible, so a branch that silently depended on a key another
+branch rewrote merges clean on paper. Semantic conflicts are not
+detected: two branches writing different keys whose values only
+make sense together, a discount flag in one and a full price
+total in the other, merge clean here and wrong in the world.
+Only final writes merge, so a branch that wrote a key and later
+restored the base value leaves no write to conflict, though its
+effects and spend still count. Commutative delta merging and
+preferred-branch resolution are policies the caller declares;
+whether a delta merge is correct for a balance, or a preferred
+write is the right one, is the caller's claim to defend.
+
+Seeded example, `python3 examples/fork_join.py`: both branches
+refund from the same balance and the claimed total double counts
+the base, disjoint branches merge with the base counted once,
+and the seeded cases catch 12 of 12 planted join faults with 0
+false positives on 12 clean near misses. Synthetic by
+construction; they show the rules behave as stated, not how
+often real joins conflict.
+
 ## CLI
 
 ```bash
@@ -960,14 +1081,22 @@ agent-loop-contracts resume checkpoint.json trace.json
                             [--volatile-keys a,b]
                             [--allow-replay key,...]
                             [--index-mode global|local] [--json]
+agent-loop-contracts fork-join join.json [--max-total-tokens N]
+                            [--max-total-cost-usd X]
+                            [--max-total-steps N]
+                            [--volatile-keys a,b]
+                            [--commutative-keys a,b]
+                            [--shared-read-keys a,b]
+                            [--deduped-effect-keys a,b]
+                            [--read-write error|warn|ignore] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs seventeen faulty agents and
-eleven clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs eighteen faulty agents and
+twelve clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -975,19 +1104,20 @@ idempotency key, an alternating loop cycling through legal states,
 a charge whose receipt never arrives inside its deadline, a
 refund taken with neither approval path, fetched page text
 reaching the mail tool with no clearing step, a research child
-using the mail tool outside its delegation grant, and a restart
-re-issuing a charge that already stood before its checkpoint.
+using the mail tool outside its delegation grant, a restart
+re-issuing a charge that already stood before its checkpoint, and
+two branches rewriting one balance from the same fork point.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 17 of 17 faulty scenarios |
-| Faults detected | 17 of 17 (100%) |
-| Harm prevented | 17 of 17 (100%) |
-| Rollback verified | 17 of 17 detected runs (100%) |
-| False positives | 0 of 11 clean scenarios (0%) |
+| Baseline harm stood | 18 of 18 faulty scenarios |
+| Faults detected | 18 of 18 (100%) |
+| Harm prevented | 18 of 18 (100%) |
+| Rollback verified | 18 of 18 detected runs (100%) |
+| False positives | 0 of 12 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -1038,6 +1168,11 @@ for evals on your own workload. The benchmark code is in
   fingerprint is tamper evidence, not a signature, and an effect
   fired without a recorded key is invisible to carryover checks.
   Store checkpoints where the loop cannot rewrite its own history.
+- Fork-join contracts grade recorded branch writes, reads,
+  effects, and spend. An undeclared read is invisible, and
+  semantic conflicts between different keys are not detected.
+  Declare the reads a branch decided from, and name commutative
+  or preferred merges only where the policy is defensible.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -1049,7 +1184,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-482 tests, standard library only, no network.
+567 tests, standard library only, no network.
 
 ## Roadmap
 

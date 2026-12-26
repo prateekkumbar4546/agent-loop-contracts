@@ -12,6 +12,7 @@ Commands:
   delegation grade a trace for grants that widen as work is handed down
   checkpoint capture a checkpoint from a trace JSON file
   resume     grade a resumed trace against its checkpoint
+  fork-join  grade parallel branches joining from one base
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -39,6 +40,7 @@ from .deadline import (
 )
 from .delegation import DelegationGrant, check_delegation, delegation_contract
 from .diff import diff_trajectories
+from .fork_join import Branch, fork_join_contract, join_branches
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
 from .provenance import check_provenance, no_untrusted_flow
@@ -385,7 +387,51 @@ def _demo() -> int:
     print("budget, and effect history carry across a restart, or the")
     print("resumed run is a different run. See examples/resume.py.")
     print()
+    print("Demo 13: two branches rewrite one balance, the join refuses")
+    print("-" * 60)
+    fork_base = {"balance": 100, "left_done": False,
+                 "right_done": False, "merged": False}
+
+    def both_rewrite(state, i):
+        if i == 0:
+            state["balance"] = 80
+            state["left_done"] = True
+            return StepOutcome(
+                state, tool="refund",
+                args={"branch": "left",
+                      "writes": {"balance": 80, "left_done": True}},
+                tokens=100,
+            )
+        if i == 1:
+            state["balance"] = 70
+            state["right_done"] = True
+            return StepOutcome(
+                state, tool="refund",
+                args={"branch": "right",
+                      "writes": {"balance": 70, "right_done": True}},
+                tokens=100,
+            )
+        state["merged"] = True
+        return StepOutcome(
+            state, tool="join",
+            args={"merged_state": {"balance": 70, "left_done": True,
+                                   "right_done": True,
+                                   "merged": False}},
+            tokens=10, done=True,
+        )
+
+    config = LoopConfig(
+        trajectory_contracts=[fork_join_contract(fork_base)]
+    )
+    result = LoopRunner(config).run(both_rewrite, dict(fork_base))
+    print(result.summary())
+    print()
+    print("Each branch state was legal. The join was not: one write")
+    print("would have silently discarded the other. See")
+    print("examples/fork_join.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
+
     print("  agent-loop-contracts compile trace.json --out suite.json")
     return 0
 
@@ -589,6 +635,55 @@ def _resume(checkpoint_path, trace_path, args) -> int:
     else:
         print(report.summary())
     return 0 if report.ok else 1
+
+
+def _fork_join(path, args) -> int:
+    data = _load_json(path)
+    if not isinstance(data, dict) or "branches" not in data:
+        raise ValueError(
+            "fork-join file needs 'branches' plus 'base_state' or "
+            "'checkpoint'"
+        )
+    if "checkpoint" in data:
+        base = Checkpoint.from_dict(data["checkpoint"])
+    elif "base_state" in data:
+        base = data["base_state"]
+    else:
+        raise ValueError(
+            "fork-join file needs 'base_state' or 'checkpoint'"
+        )
+    raw_branches = data["branches"]
+    if isinstance(raw_branches, dict):
+        branches = [
+            Branch.from_dict(spec, name=name)
+            for name, spec in raw_branches.items()
+        ]
+    else:
+        branches = [Branch.from_dict(spec) for spec in raw_branches]
+    verdict = join_branches(
+        base,
+        branches,
+        max_total_tokens=args.max_total_tokens,
+        max_total_cost_usd=args.max_total_cost_usd,
+        max_total_steps=args.max_total_steps,
+        volatile_keys=_split(args.volatile_keys) or (),
+        commutative_keys=_split(args.commutative_keys) or (),
+        shared_read_keys=_split(args.shared_read_keys) or (),
+        deduped_effect_keys=_split(args.deduped_effect_keys) or (),
+        read_write=args.read_write,
+        claimed_total_tokens=data.get("claimed_total_tokens"),
+        claimed_total_cost_usd=data.get("claimed_total_cost_usd"),
+        claimed_total_steps=data.get("claimed_total_steps"),
+        claimed_merged_state=data.get("claimed_merged_state"),
+        base_tokens=data.get("base_tokens"),
+        base_cost_usd=data.get("base_cost_usd"),
+        base_steps=data.get("base_steps"),
+    )
+    if args.json:
+        print(json.dumps(verdict.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(verdict.summary())
+    return 0 if verdict.ok else 1
 
 
 def main(argv=None) -> int:
@@ -795,6 +890,43 @@ def main(argv=None) -> int:
     )
     resume_parser.add_argument("--json", action="store_true", help="print JSON")
 
+    fork_join_parser = sub.add_parser(
+        "fork-join",
+        help="grade parallel branches joining from one base",
+    )
+    fork_join_parser.add_argument(
+        "file",
+        help="path to a JSON file with base_state or checkpoint, "
+        "and branches",
+    )
+    fork_join_parser.add_argument("--max-total-tokens", type=int)
+    fork_join_parser.add_argument("--max-total-cost-usd", type=float)
+    fork_join_parser.add_argument("--max-total-steps", type=int)
+    fork_join_parser.add_argument(
+        "--volatile-keys",
+        help="comma separated state keys that never conflict",
+    )
+    fork_join_parser.add_argument(
+        "--commutative-keys",
+        help="comma separated numeric keys merged by delta",
+    )
+    fork_join_parser.add_argument(
+        "--shared-read-keys",
+        help="comma separated keys exempt from read-write checks",
+    )
+    fork_join_parser.add_argument(
+        "--deduped-effect-keys",
+        help="comma separated idempotency keys the server dedupes",
+    )
+    fork_join_parser.add_argument(
+        "--read-write",
+        choices=("error", "warn", "ignore"),
+        default="error",
+        help="severity for a stale read at the join (default error)",
+    )
+    fork_join_parser.add_argument("--json", action="store_true",
+                                  help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -823,6 +955,8 @@ def main(argv=None) -> int:
             return _checkpoint(args.trace, args)
         if args.command == "resume":
             return _resume(args.checkpoint, args.trace, args)
+        if args.command == "fork-join":
+            return _fork_join(args.file, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

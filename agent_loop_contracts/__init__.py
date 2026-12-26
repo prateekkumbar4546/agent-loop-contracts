@@ -15,7 +15,11 @@ untrusted values cannot reach privileged tools without a clearing
 step. Hold delegation to grants that only narrow, with sibling
 budget reservations checked against the parent envelope. Hold a
 resumed run to its checkpoint, so state, step, budget, and effect
-history carry across a restart instead of resetting. Diff
+history carry across a restart instead of resetting. Hold
+parallel branches forked from one checkpoint to a deterministic
+join verdict, so write-write and read-write conflicts, duplicate
+effects, and double-counted budget are named instead of merged
+silently. Diff
 trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -99,6 +103,18 @@ from .deadline import (
     tool_within,
 )
 from .diff import TrajectoryDiff, diff_trajectories
+from .fork_join import (
+    DELETED,
+    Branch,
+    ForkJoinContract,
+    MergeFinding,
+    MergeVerdict,
+    check_fork_join,
+    evaluate_fork_join,
+    fork_join_contract,
+    join_branches,
+    seeded_fork_join_cases,
+)
 from .fuzz import (
     FuzzFinding,
     FuzzReport,
@@ -167,18 +183,20 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 __all__ = [
     "__version__",
     "BudgetDecision",
     "BudgetGovernor",
+    "Branch",
     "BudgetLimits",
     "Checkpoint",
     "CompositeContract",
     "CompositeTrajectoryContract",
     "Contract",
     "ContractCoverage",
+    "DELETED",
     "Deadline",
     "DelegationContract",
     "DelegationFinding",
@@ -191,9 +209,12 @@ __all__ = [
     "EffectLedger",
     "EvalCase",
     "EvalResult",
+    "ForkJoinContract",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
+    "MergeFinding",
+    "MergeVerdict",
     "LoopRunner",
     "MinimizationResult",
     "ProvenanceContract",
@@ -218,6 +239,7 @@ __all__ = [
     "checkpoint_state_fingerprint",
     "check_deadlines",
     "check_delegation",
+    "check_fork_join",
     "check_provenance",
     "check_resume",
     "check_resume_equivalence",
@@ -234,6 +256,7 @@ __all__ = [
     "evaluate_composition",
     "evaluate_delegation",
     "evaluate_deadlines",
+    "evaluate_fork_join",
     "evaluate_fuzzer",
     "evaluate_idempotency",
     "evaluate_minimizer",
@@ -243,10 +266,12 @@ __all__ = [
     "exactly_once",
     "exactly_one",
     "final_state_has",
+    "fork_join_contract",
     "fuzz_contracts",
     "fuzz_trajectory",
     "idempotent_effects",
     "implies",
+    "join_branches",
     "invariant",
     "load_suite",
     "matches",
@@ -278,6 +303,7 @@ __all__ = [
     "seeded_composition_cases",
     "seeded_deadline_cases",
     "seeded_delegation_cases",
+    "seeded_fork_join_cases",
     "seeded_fuzz_cases",
     "seeded_idempotency_cases",
     "seeded_provenance_cases",

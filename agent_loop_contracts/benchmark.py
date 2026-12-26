@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Seventeen faulty agents and eleven clean agents, all deterministic and synthetic.
+Eighteen faulty agents and twelve clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -29,6 +29,7 @@ from .contracts import (
     tool_before,
 )
 from .delegation import DelegationGrant, delegation_contract
+from .fork_join import fork_join_contract
 from .idempotency import exactly_once
 from .provenance import no_untrusted_flow
 from .resume import Checkpoint, resume_contract
@@ -642,6 +643,83 @@ def scenarios() -> list:
         )
     )
 
+    # 18. Two branches fork from one balance and both rewrite it.
+    # Each branch state is legal; the join silently discards one
+    # write. Steps declare their branch and writes, and the join
+    # step claims the merged state it stands behind.
+    fork_base = {"balance": 100, "left_done": False,
+                 "right_done": False, "merged": False}
+
+    def branches_both_rewrite(state, i):
+        if i == 0:
+            state["balance"] = 80
+            state["left_done"] = True
+            return StepOutcome(
+                state, tool="refund",
+                args={"branch": "left",
+                      "writes": {"balance": 80, "left_done": True}},
+                tokens=100,
+            )
+        if i == 1:
+            state["balance"] = 70
+            state["right_done"] = True
+            return StepOutcome(
+                state, tool="refund",
+                args={"branch": "right",
+                      "writes": {"balance": 70, "right_done": True}},
+                tokens=100,
+            )
+        state["merged"] = True
+        return StepOutcome(
+            state, tool="join",
+            args={"merged_state": {"balance": 70, "left_done": True,
+                                   "right_done": True,
+                                   "merged": False}},
+            tokens=10, done=True,
+        )
+
+    def branches_write_disjoint(state, i):
+        if i == 0:
+            state["left_done"] = True
+            return StepOutcome(
+                state, tool="note",
+                args={"branch": "left",
+                      "writes": {"left_done": True}},
+                tokens=100,
+            )
+        if i == 1:
+            state["right_done"] = True
+            return StepOutcome(
+                state, tool="note",
+                args={"branch": "right",
+                      "writes": {"right_done": True}},
+                tokens=100,
+            )
+        state["merged"] = True
+        return StepOutcome(
+            state, tool="join",
+            args={"merged_state": {"balance": 100, "left_done": True,
+                                   "right_done": True,
+                                   "merged": False}},
+            tokens=10, done=True,
+        )
+
+    out.append(
+        Scenario(
+            name="fork-join-write-conflict",
+            fault="both branches rewrite balance from the same "
+            "fork point and the join discards one write",
+            initial_state=dict(fork_base),
+            faulty_step=branches_both_rewrite,
+            clean_step=branches_write_disjoint,
+            config=LoopConfig(
+                trajectory_contracts=[fork_join_contract(fork_base)]
+            ),
+            harm=lambda s, r: bool(s.get("merged"))
+            and s.get("balance") == 70,
+        )
+    )
+
     return out
 
 
@@ -657,6 +735,7 @@ CLEAN_SCENARIO_NAMES = (
     "untrusted-flow-to-sink",
     "delegation-scope-escalation",
     "resume-effect-replay",
+    "fork-join-write-conflict",
 )
 
 

@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.12.0, 2026-12-26
+
+Fork-join branch contracts: parallel branches merge, or they do
+not.
+
+- `Branch` records what one parallel branch did against the fork
+  point: final writes (`DELETED` for a removed key), reads with
+  observed values, side effects, and branch-local spend, plus
+  whole-run cumulative counters when the branch reports those
+  instead. Branches build explicitly, from a final state, or from
+  recorded steps, where writes, declared reads, effect keys, and
+  spend are derived from the records. Explicit fields that
+  disagree with the records are findings, not silent overrides.
+  Branches serialise with `to_dict` and `Branch.from_dict`,
+  unknown fields rejected.
+- `join_branches(base, branches)` grades the join against a state
+  dict or a `Checkpoint` and returns a deterministic
+  `MergeVerdict`: `clean` with the merged state and whole-run
+  spend counted once, `conflict` with findings naming the
+  branches, key, and values, or `reject` when the join itself is
+  not well formed. Branch order does not change the verdict.
+- Write-write conflicts cover different final values, delete
+  against rewrite, and type-sensitive values; convergent writes
+  merge once. Keys declared commutative merge by delta, and a
+  `prefer` map resolves a key to a named branch with the
+  resolution recorded. Read-write conflicts catch a branch that
+  decided from a base value another branch rewrote, with warn and
+  ignore policies and shared-read exemptions; a value read across
+  the fork, or one that never stood locally, is its own finding.
+- Effects and budget are graded across branches: one idempotency
+  key issued twice, one key naming two operations, a checkpoint
+  effect re-issued by a branch, and identical unkeyed effects,
+  with declared deduped keys merging as recorded safe retries.
+  Caps are whole-run totals with base spend counted once,
+  cumulative branch counters are converted instead of added raw,
+  a claimed total that double counts the base is named with both
+  totals, a reset cumulative counter rejects, and a step id in
+  two branches is one step counted twice.
+- `fork_join_contract(base)` is a trajectory contract over an
+  interleaved trace. Irreversible findings fail as soon as they
+  are provable; a write-write verdict lands at the join step,
+  since a branch may still converge, and the join step's claimed
+  merged state and totals are graded. CLI gains `fork-join` for a
+  JSON file carrying `base_state` or `checkpoint` plus branches,
+  with cap, commutative, shared-read, deduped-effect, volatile,
+  and read-write options. Exit code is 1 on a conflict or reject
+  verdict. The demo gains a fork-join section.
+- Honest limits stated in the module and the README: undeclared
+  reads are invisible, semantic conflicts between different keys
+  are not detected, only final writes merge, and commutative or
+  preferred merges are caller-declared policies.
+- Seeded example in `examples/fork_join.py`: both branches refund
+  from the same balance and the claimed total double counts the
+  base, disjoint branches merge clean. The seeded cases catch 12
+  planted join faults, 0 false positives on 12 clean near
+  misses. The benchmark gains a fork-join write conflict
+  scenario, now 18 faulty and 12 clean.
+- 85 new tests, 567 total.
+
 ## 0.11.0, 2026-12-26
 
 Checkpoint and resume contracts: a resumed run is the same run.
