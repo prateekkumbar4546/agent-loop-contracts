@@ -26,8 +26,12 @@ expiry so units earmarked for a stalled holder are reclaimed into
 the pool instead of stranding siblings, hold a model call to an
 inference budget so prefill, decode, estimated KV cache footprint,
 latency, and prefix cache reuse are capped as separate shapes of
-spend instead of hiding inside a token total, and diff
-trajectories before you ship a change.
+spend instead of hiding inside a token total, hold a shared KV
+prefix cache to fairness contracts so per-tenant quotas, pinned
+and in-flight eviction protection, a guaranteed residency floor,
+reuse credit accounting, and a starvation bound stop one tenant
+from taxing every other tenant, and diff trajectories before you
+ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -135,6 +139,7 @@ python3 examples/lease.py
 python3 examples/circuit_breaker.py
 python3 examples/reservation.py
 python3 examples/inference.py
+python3 examples/prefix_cache.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1607,6 +1612,114 @@ sliding window bounding the KV estimate. Synthetic by
 construction; they show the rules behave as stated, not how
 often real loops waste prefill.
 
+### KV prefix cache fairness contracts
+
+A shared prefix cache is where one tenant quietly taxes every
+other tenant. A tenant that admits prefixes without a quota
+fills the cache, a naive eviction policy then throws out a
+prefix another tenant has pinned or is actively decoding
+from, reuse credit gets claimed for hits that never happened,
+and a small tenant whose admission was refused once waits
+forever while larger tenants keep arriving. A fairness policy
+declares the shape in cache blocks, the unit paged KV
+allocators already count in:
+
+```python
+from agent_loop_contracts import (
+    PrefixCacheLedger, PrefixCachePolicy,
+)
+
+policy = PrefixCachePolicy(
+    capacity_blocks=100, tenant_quota_blocks=60,
+    guaranteed_blocks=20, max_pinned_share=0.3,
+    max_wait_steps=2, tokens_per_block=16)
+cache = PrefixCacheLedger(policy)
+cache.admit("tenant-a", "sys", 20, 0, pinned=True)
+cache.admit("tenant-b", "big", 60, 1)
+decision = cache.evict("sys", 2, tenant="tenant-b")
+decision.allowed   # False, evict_pinned_prefix
+decision = cache.reuse("tenant-b", "sys", 3, 320,
+                       claimed_credit=320)
+decision.allowed   # True, tenant-a earns 320 credit tokens
+```
+
+`PrefixCachePolicy` caps total capacity, one tenant's resident
+blocks (absolute quota, share of capacity, or the tighter of
+both), and the pinned share of capacity, so pinning cannot
+become a land grab. `guaranteed_blocks` is a residency floor
+no other tenant may evict a tenant below. `admit` refuses a
+prefix that breaks quota, the pinned cap, or capacity, and
+with `evict=True` it first applies a fair eviction plan: the
+admitting tenant's own least recently used prefixes go first,
+then prefixes from the tenant furthest above its floor, least
+recently used first within a tenant. `plan_eviction` shows
+that plan without applying it. Pinned prefixes and prefixes
+with in-flight uses, held by `begin_use` and `end_use`
+reference counts, are never eviction candidates, and a refused
+plan evicts nothing. Re-admitting a resident prefix is a
+touch, not a second copy, and the same id under another
+tenant or size is a conflict.
+
+`reuse` records a cache hit and settles the books: the
+reusing tenant saves the tokens, the owner earns credit for
+exactly those tokens when the tenants differ, and self reuse
+earns none, so credit cannot be farmed from your own prefix.
+A claimed credit that does not match the computed credit is
+refused whole, a reuse claim larger than the prefix itself is
+refused when `tokens_per_block` is declared, and reuse of an
+evicted prefix is named as a miss, not a hit. An admission
+refused for capacity starts a wait; once the wait passes
+`max_wait_steps`, admissions by other tenants that would
+consume the space the waiter needs are refused until the
+waiter is admitted or cancels with `cancel_wait`.
+
+`check_prefix_cache` grades a recorded run or trace after the
+fact from `admit_prefix`, `evict_prefix`, `pin_prefix`,
+`unpin_prefix`, `begin_prefix_use`, `end_prefix_use`,
+`reuse_prefix`, `remove_prefix`, and `cancel_prefix_wait`
+records, or an `action` field in `args`, nested under
+`args["prefix_cache"]` or flat. `prefix_cache_contract`
+packages the grading for the runner, the CLI grades trace
+files with `agent-loop-contracts prefix-cache trace.json
+--capacity-blocks 100`, and policies serialise with a
+fingerprint, so edited contents are rejected.
+
+Findings name the exact failure: `tenant_quota_exceeded`,
+`capacity_exceeded`, `pinned_cap_exceeded`,
+`evict_pinned_prefix`, `evict_in_flight_prefix`,
+`evict_below_guarantee`, `reuse_of_evicted_prefix`,
+`reuse_credit_mismatch`, `reuse_exceeds_prefix`,
+`starvation_bound_exceeded`, `prefix_conflict`,
+`tenant_mismatch`, `use_underflow`, `unknown_prefix`,
+`invalid_prefix_cache_record`, and `step_regression`.
+
+Read the limits honestly. Blocks are counted as declared;
+allocator fragmentation, block sharing between prefixes with
+a common ancestor, copy-on-write splits, and quantization
+metadata are not seen, so a declared block count that does
+not match the server misstates residency. Tenant names, pin
+state, and in-flight counts are trusted as recorded; wire
+them to server state, not to tenant claims. Reuse credit is
+accounting, not payment: it proves the books balance, not
+that a hit saved the latency the tokens imply. The starvation
+bound counts steps, not wall time, and it cannot make a
+waiter retry. Fair eviction here is max-min over declared
+floors, not optimal hit rate; a workload where one tenant's
+prefixes are genuinely hotter will lose hits to the floor,
+and that trade is the policy working as declared.
+
+Seeded example, `python3 examples/prefix_cache.py`: tenant-b
+cannot evict tenant-a's pinned system prefix, an overclaimed
+reuse credit is refused, an honest cross-tenant hit credits
+the owner exactly, and a third tenant admits through a fair
+eviction that takes the tenant furthest above its floor down
+to that floor. The seeded cases catch 15 of 15 planted breaks
+with 0 false positives on 10 clean near misses, including a
+quota met exactly, eviction down to the floor exactly, and a
+pinned cap met exactly. Synthetic by construction; they show
+the rules behave as stated, not how often real caches are
+unfair.
+
 ## CLI
 
 ```bash
@@ -1677,14 +1790,21 @@ agent-loop-contracts inference trace.json [--tools a,b]
                             [--layers N --kv-heads N --head-dim N]
                             [--bytes-per-element X]
                             [--kv-window-tokens N] [--json]
+agent-loop-contracts prefix-cache trace.json --capacity-blocks N
+                            [--tenant-quota-blocks N]
+                            [--max-tenant-share X]
+                            [--guaranteed-blocks N]
+                            [--max-pinned-share X]
+                            [--max-wait-steps N]
+                            [--tokens-per-block N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-three faulty agents and
-seventeen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-four faulty agents and
+eighteen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1700,19 +1820,21 @@ a paused worker writing under a stale fencing token after a
 takeover, a loop that keeps calling a dependency after three
 consecutive failures opened its circuit breaker, and a stalled
 holder spending against a budget reservation after its unspent
-units were reclaimed at expiry, and a loop resending a long
-prompt with no prefix cache reuse, past its prefill and KV caps.
+units were reclaimed at expiry, a loop resending a long
+prompt with no prefix cache reuse, past its prefill and KV caps,
+and a tenant flooding a shared prefix cache and evicting
+another tenant's pinned prefix.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 23 of 23 faulty scenarios |
-| Faults detected | 23 of 23 (100%) |
-| Harm prevented | 23 of 23 (100%) |
-| Rollback verified | 23 of 23 detected runs (100%) |
-| False positives | 0 of 17 clean scenarios (0%) |
+| Baseline harm stood | 24 of 24 faulty scenarios |
+| Faults detected | 24 of 24 (100%) |
+| Harm prevented | 24 of 24 (100%) |
+| Rollback verified | 24 of 24 detected runs (100%) |
+| False positives | 0 of 18 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -1782,6 +1904,12 @@ for evals on your own workload. The benchmark code is in
   cached tokens and latency are trusted as recorded, and one
   record is one sequence. Wire usage to provider or server
   data and keep the shape matched to the served model.
+- Prefix cache fairness counts declared blocks and recorded
+  tenant, pin, and in-flight state. Fragmentation, block
+  sharing, and copy-on-write splits are not seen, reuse credit
+  is accounting rather than payment or measured latency saved,
+  and fair eviction is max-min over declared floors, not
+  optimal hit rate.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -1793,7 +1921,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-753 tests, standard library only, no network.
+794 tests, standard library only, no network.
 
 ## Roadmap
 

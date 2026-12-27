@@ -30,15 +30,18 @@ abstract: >-
   reserves shared budget with an expiry so units earmarked for a
   stalled holder are reclaimed into the pool, holds model calls
   to an inference budget capping prefill, decode, estimated KV
-  cache footprint, latency, and prefix cache reuse, and diffs
-  agent trajectories.
+  cache footprint, latency, and prefix cache reuse, holds a
+  shared KV prefix cache to fairness contracts with per-tenant
+  quotas, pinned and in-flight eviction protection, a
+  guaranteed residency floor, reuse credit accounting, and a
+  starvation bound, and diffs agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.19.0
+version: 0.20.0
 date-released: 2026-12-27
 license: MIT
 keywords:

@@ -19,6 +19,7 @@ Commands:
   breakers  grade a trace against circuit breaker policies
   reservations grade a trace for budget reservation expiry and reclamation
   inference  grade a trace against an inference budget for model calls
+  prefix-cache grade a trace for KV prefix cache fairness across tenants
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -60,6 +61,11 @@ from .inference import (
 from .circuit_breaker import BreakerPolicy, CircuitBreaker, check_breakers
 from .lease import LeaseLedger, check_leases
 from .provenance import check_provenance, no_untrusted_flow
+from .prefix_cache import (
+    PrefixCacheLedger,
+    PrefixCachePolicy,
+    check_prefix_cache,
+)
 from .reservation import ReservationLedger, check_reservations
 from .resume import Checkpoint, check_resume, resume_contract
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -573,6 +579,28 @@ def _demo() -> int:
           "as")
     print("separate shapes of spend. See examples/inference.py.")
     print()
+    print("Demo 20: one tenant cannot evict another tenant's "
+          "pinned prefix")
+    print("-" * 60)
+    cache = PrefixCacheLedger(PrefixCachePolicy(
+        capacity_blocks=100, tenant_quota_blocks=60,
+        guaranteed_blocks=20, max_pinned_share=0.3,
+        max_wait_steps=2, tokens_per_block=16))
+    cache.admit("tenant-a", "sys", 20, 0, pinned=True)
+    cache.admit("tenant-b", "big", 60, 1)
+    refused = cache.evict("sys", 2, tenant="tenant-b")
+    print("tenant-b evicts pinned sys: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    reused = cache.reuse("tenant-b", "sys", 3, 320,
+                         claimed_credit=320)
+    print("tenant-b reuses sys instead: allowed=%s, "
+          "credit to tenant-a=%d token(s)"
+          % (reused.allowed, reused.credit_tokens))
+    print()
+    print("Quotas, pinned and in-flight protection, a residency")
+    print("floor, reuse credit, and a starvation bound govern")
+    print("the shared cache. See examples/prefix_cache.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -931,6 +959,24 @@ def _inference(trace_path, args) -> int:
         tools=_split(args.tools) or None)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _prefix_cache(trace_path, args) -> int:
+    policy = PrefixCachePolicy(
+        capacity_blocks=args.capacity_blocks,
+        tenant_quota_blocks=args.tenant_quota_blocks,
+        max_tenant_share=args.max_tenant_share,
+        guaranteed_blocks=args.guaranteed_blocks,
+        max_pinned_share=args.max_pinned_share,
+        max_wait_steps=args.max_wait_steps,
+        tokens_per_block=args.tokens_per_block)
+    report = check_prefix_cache(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
     else:
         print(report.summary())
     return 0 if report.ok else 1
@@ -1332,6 +1378,39 @@ def main(argv=None) -> int:
     inference_parser.add_argument("--json", action="store_true",
                                   help="print JSON")
 
+    cache_parser = sub.add_parser(
+        "prefix-cache",
+        help="grade a trace for KV prefix cache fairness",
+    )
+    cache_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    cache_parser.add_argument(
+        "--capacity-blocks", type=int, required=True,
+        help="total prefix cache capacity in blocks")
+    for flag, help_text in (
+            ("--tenant-quota-blocks",
+             "cap on one tenant's resident blocks"),
+            ("--guaranteed-blocks",
+             "resident floor other tenants may not evict "
+             "a tenant below"),
+            ("--max-wait-steps",
+             "starvation bound for a capacity-refused tenant"),
+            ("--tokens-per-block",
+             "tokens held per block, bounding reuse claims")):
+        cache_parser.add_argument(flag, type=int, help=help_text)
+    for flag, help_text in (
+            ("--max-tenant-share",
+             "cap on one tenant's share of capacity, "
+             "for example 0.6"),
+            ("--max-pinned-share",
+             "cap on the pinned share of capacity, "
+             "for example 0.3")):
+        cache_parser.add_argument(flag, type=float,
+                                  help=help_text)
+    cache_parser.set_defaults(guaranteed_blocks=0)
+    cache_parser.add_argument("--json", action="store_true",
+                              help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1376,6 +1455,8 @@ def main(argv=None) -> int:
             return _reservations(args.trace, args)
         if args.command == "inference":
             return _inference(args.trace, args)
+        if args.command == "prefix-cache":
+            return _prefix_cache(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

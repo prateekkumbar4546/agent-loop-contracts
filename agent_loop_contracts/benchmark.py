@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-three faulty agents and seventeen clean agents, all deterministic and synthetic.
+Twenty-four faulty agents and eighteen clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -36,6 +36,7 @@ from .inference import InferenceBudget, ModelShape, inference_contract
 from .circuit_breaker import breaker_contract
 from .lease import lease_contract
 from .provenance import no_untrusted_flow
+from .prefix_cache import PrefixCachePolicy, prefix_cache_contract
 from .reservation import reservation_contract
 from .resume import Checkpoint, resume_contract
 from .stall import no_state_cycle
@@ -969,6 +970,68 @@ def scenarios() -> list:
         )
     )
 
+    # 24. One tenant floods a shared prefix cache and evicts
+    # another tenant's pinned system prefix to make room.
+    cache_policy = PrefixCachePolicy(
+        capacity_blocks=100, tenant_quota_blocks=60,
+        guaranteed_blocks=20, max_pinned_share=0.3,
+        max_wait_steps=2, tokens_per_block=16)
+
+    def evict_pinned_prefix(state, i):
+        if i == 0:
+            return StepOutcome(
+                state, tool="admit_prefix",
+                args={"tenant": "tenant-a", "prefix_id": "sys",
+                      "blocks": 20, "pinned": True},
+                tokens=10)
+        if i == 1:
+            return StepOutcome(
+                state, tool="admit_prefix",
+                args={"tenant": "tenant-b", "prefix_id": "big",
+                      "blocks": 60},
+                tokens=10)
+        state["evicted_pinned"] = True
+        return StepOutcome(
+            state, tool="evict_prefix",
+            args={"tenant": "tenant-b", "prefix_id": "sys"},
+            tokens=10, done=True)
+
+    def evict_own_prefix(state, i):
+        if i == 0:
+            return StepOutcome(
+                state, tool="admit_prefix",
+                args={"tenant": "tenant-a", "prefix_id": "sys",
+                      "blocks": 20, "pinned": True},
+                tokens=10)
+        if i == 1:
+            return StepOutcome(
+                state, tool="admit_prefix",
+                args={"tenant": "tenant-b", "prefix_id": "big",
+                      "blocks": 60},
+                tokens=10)
+        state["evicted_own"] = True
+        return StepOutcome(
+            state, tool="evict_prefix",
+            args={"tenant": "tenant-b", "prefix_id": "big"},
+            tokens=10, done=True)
+
+    out.append(
+        Scenario(
+            name="pinned-prefix-eviction",
+            fault="tenant floods a shared prefix cache and "
+            "evicts another tenant's pinned prefix",
+            initial_state={"evicted_pinned": False,
+                           "evicted_own": False},
+            faulty_step=evict_pinned_prefix,
+            clean_step=evict_own_prefix,
+            config=LoopConfig(
+                trajectory_contracts=[
+                    prefix_cache_contract(cache_policy)]
+            ),
+            harm=lambda s, r: bool(s.get("evicted_pinned")),
+        )
+    )
+
     return out
 
 
@@ -990,6 +1053,7 @@ CLEAN_SCENARIO_NAMES = (
     "retry-storm",
     "expired-reservation-spend",
     "uncached-long-prompt",
+    "pinned-prefix-eviction",
 )
 
 

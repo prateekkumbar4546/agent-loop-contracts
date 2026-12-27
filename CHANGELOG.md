@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.20.0, 2026-12-27
+
+KV prefix cache fairness contracts: one tenant cannot tax
+every other tenant through the shared cache.
+
+- `PrefixCachePolicy` declares the fairness shape in cache
+  blocks: total capacity, a per-tenant quota as absolute
+  blocks, a share of capacity, or the tighter of both, a
+  guaranteed residency floor no other tenant may evict a
+  tenant below, a cap on the pinned share of capacity, an
+  optional starvation bound in steps for a capacity-refused
+  tenant, and an optional tokens-per-block figure bounding a
+  reuse claim by the size of the prefix it claims. Policies
+  serialise with `to_dict` and `from_dict`, unknown fields
+  rejected, fingerprint verified against contents.
+- `PrefixCacheLedger` is the live gate. `admit` refuses a
+  prefix that breaks the tenant quota, the pinned cap, or
+  capacity, and with `evict=True` first applies a fair
+  eviction plan, also available as the pure query
+  `plan_eviction`: the admitting tenant's own least recently
+  used prefixes first, then prefixes from the tenant furthest
+  above its floor. Pinned prefixes and prefixes with
+  in-flight uses, held by `begin_use` and `end_use` reference
+  counts, are never eviction candidates, no plan evicts
+  another tenant below its floor, and a refused plan evicts
+  nothing. Re-admitting a resident prefix is a touch, not a
+  second copy; the same id under another tenant or size is a
+  conflict. `evict` applies the same protection rules to one
+  named prefix, and the owner may always remove its own
+  unpinned, idle prefix.
+- `reuse` settles reuse credit accounting: the reusing tenant
+  saves the tokens, the owner earns credit for exactly those
+  tokens when the tenants differ, self reuse earns none, a
+  claimed credit that does not match is refused whole, a
+  claim larger than the prefix is refused when
+  tokens-per-block is declared, and reuse of an evicted
+  prefix is named as a miss. A capacity refusal records a
+  wait; past the starvation bound, other tenants may not
+  consume the space the waiter needs until it is admitted or
+  cancels with `cancel_wait`. The step clock only moves
+  forward.
+- `check_prefix_cache` grades a recorded run, trace, or
+  record list from `admit_prefix`, `evict_prefix`,
+  `pin_prefix`, `unpin_prefix`, `begin_prefix_use`,
+  `end_prefix_use`, `reuse_prefix`, `remove_prefix`, and
+  `cancel_prefix_wait` records, or an `action` field in
+  `args`, nested under `args["prefix_cache"]` or flat.
+  Findings name the failure: `tenant_quota_exceeded`,
+  `capacity_exceeded`, `pinned_cap_exceeded`,
+  `evict_pinned_prefix`, `evict_in_flight_prefix`,
+  `evict_below_guarantee`, `reuse_of_evicted_prefix`,
+  `reuse_credit_mismatch`, `reuse_exceeds_prefix`,
+  `starvation_bound_exceeded`, `prefix_conflict`,
+  `tenant_mismatch`, `use_underflow`, `unknown_prefix`,
+  `invalid_prefix_cache_record`, and `step_regression`.
+  `prefix_cache_contract` packages the grading as a
+  trajectory contract, the CLI gains `prefix-cache
+  trace.json --capacity-blocks N` with quota, floor, pinned
+  share, wait bound, and tokens-per-block options and
+  `--json`, exit code 1 on a violated verdict, and the demo
+  gains a pinned prefix segment. The seeded fault benchmark
+  gains a twenty-fourth scenario, a tenant flooding a shared
+  cache and evicting another tenant's pinned prefix, with an
+  eighteenth clean counterpart.
+- Honest limits stated in the module and README: blocks are
+  counted as declared, so fragmentation, block sharing,
+  copy-on-write splits, and quantization metadata are not
+  seen; tenant, pin, and in-flight state is trusted as
+  recorded; reuse credit is accounting, not payment or
+  measured latency saved; the starvation bound counts steps
+  and cannot make a waiter retry; fair eviction is max-min
+  over declared floors, not optimal hit rate.
+- Seeded cases catch 15 planted breaks, 0 false positives on
+  10 clean near misses. Example in `examples/prefix_cache.py`.
+- 41 new tests, 794 total.
+
 ## 0.19.0, 2026-12-27
 
 Inference budget contracts: prefill, decode, KV footprint, and

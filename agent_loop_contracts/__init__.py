@@ -42,8 +42,12 @@ call to an inference budget, so prefill, decode, estimated KV
 cache footprint, latency, and prefix cache reuse are capped per
 step and per run instead of hiding inside a token total, and a
 violating trace compiles into regression cases that replay the
-bad step in its cumulative context. Diff trajectories before
-shipping a change.
+bad step in its cumulative context. Hold a shared KV prefix
+cache to fairness contracts, so per-tenant quotas, pinned and
+in-flight eviction protection, a guaranteed residency floor,
+reuse credit accounting, and a starvation bound stop one
+tenant from taxing every other tenant. Diff trajectories
+before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -270,6 +274,18 @@ from .termination import (
     seeded_termination_cases,
     termination_contract,
 )
+from .prefix_cache import (
+    CachePrefix,
+    PrefixCacheDecision,
+    PrefixCacheFinding,
+    PrefixCacheLedger,
+    PrefixCachePolicy,
+    PrefixCacheReport,
+    check_prefix_cache,
+    evaluate_prefix_cache,
+    prefix_cache_contract,
+    seeded_prefix_cache_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -290,7 +306,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 
 __all__ = [
     "__version__",
@@ -344,6 +360,12 @@ __all__ = [
     "InferenceGate",
     "InferenceReport",
     "ModelShape",
+    "CachePrefix",
+    "PrefixCacheDecision",
+    "PrefixCacheFinding",
+    "PrefixCacheLedger",
+    "PrefixCachePolicy",
+    "PrefixCacheReport",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
@@ -403,6 +425,10 @@ __all__ = [
     "evaluate_inference",
     "inference_contract",
     "seeded_inference_cases",
+    "check_prefix_cache",
+    "evaluate_prefix_cache",
+    "prefix_cache_contract",
+    "seeded_prefix_cache_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",
