@@ -20,12 +20,14 @@ abstract: >-
   checkpoint so state, step, budget, and effect history carry
   across a restart, holds parallel branches to a deterministic join
   verdict, holds a loop to a termination certificate, binds approval
-  to one exact action with expiry and a use limit, and diffs agent
+  to one exact action with expiry and a use limit, holds every
+  committed effect to a declared idempotent compensating action
+  run in strict reverse order on rollback, and diffs agent
   trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.14.0
+version: 0.15.0
 date-released: 2026-12-26
 license: MIT
 keywords:

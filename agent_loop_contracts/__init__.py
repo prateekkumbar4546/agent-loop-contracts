@@ -24,7 +24,10 @@ that must strictly decrease to its floor, so finishing is a
 checked proof obligation instead of a budget running out. Bind
 approval to one exact action, its arguments, bound state, expiry,
 and use limit, so consent cannot drift to a different charge or be
-spent twice. Diff trajectories before shipping a change.
+spent twice. Hold every committed effect to a declared
+compensating action, run in strict reverse order on rollback, so
+a half-finished saga undoes itself instead of stranding a charge.
+Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -43,6 +46,18 @@ from .approval import (
     seeded_approval_cases,
 )
 from .budget import BudgetDecision, BudgetGovernor, BudgetLimits
+from .compensation import (
+    CompensationFinding,
+    CompensationReport,
+    EffectPlan,
+    SagaDecision,
+    SagaLedger,
+    check_compensations,
+    compensation_contract,
+    declare_effect,
+    evaluate_compensations,
+    seeded_compensation_cases,
+)
 from .compiler import (
     EvalCase,
     EvalResult,
@@ -210,7 +225,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 
 __all__ = [
     "__version__",
@@ -220,6 +235,11 @@ __all__ = [
     "ApprovalLedger",
     "ApprovalReport",
     "BudgetDecision",
+    "CompensationFinding",
+    "CompensationReport",
+    "EffectPlan",
+    "SagaDecision",
+    "SagaLedger",
     "BudgetGovernor",
     "Branch",
     "BudgetLimits",
@@ -276,7 +296,12 @@ __all__ = [
     "all_of",
     "any_of",
     "at_least",
+    "check_compensations",
     "check_contracts",
+    "compensation_contract",
+    "declare_effect",
+    "evaluate_compensations",
+    "seeded_compensation_cases",
     "checkpoint_state_fingerprint",
     "check_deadlines",
     "check_delegation",

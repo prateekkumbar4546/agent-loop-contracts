@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.15.0, 2026-12-26
+
+Compensation (saga) contracts: every committed effect held to a
+declared undo, run in strict reverse order on rollback.
+
+- `declare_effect(tool, args, compensation_tool,
+  compensation_args, compensation_idempotent, irreversible,
+  effect_id)` declares one effect and its compensating action,
+  refusing an irreversible effect with no compensation and a
+  compensation not declared idempotent at declaration time.
+  `SagaLedger.commit` is the pre-commit gate for plans built or
+  deserialised any other way: missing or non-idempotent
+  compensation, a duplicate effect id, and a compensation
+  idempotency key already naming another undo all fail closed
+  before the effect is applied. An effect whose apply step
+  raises does not commit and owes no compensation.
+- `SagaLedger.rollback` runs compensations in strict reverse
+  commit order, keeps going past a failure, and reports each
+  failure distinctly as `compensation_failed`, never swallowed;
+  a later rollback retries only the effects still owed.
+  `SagaLedger.complete` seals a clean run having run zero
+  compensations, and a rollback after that is refused by name.
+- `check_compensations` grades a recorded run, trace, or record
+  list against the declared plans for a committed or rolled back
+  outcome, inferred from the trace status when not stated.
+  Findings name the failure: missing compensation, compensation
+  not idempotent, undeclared effect, duplicate effect commit,
+  missing compensation run, compensation out of order, duplicate
+  compensation, compensation on a clean run, compensation
+  failed, compensation for an uncommitted effect, and undeclared
+  compensation. A failed compensation that later succeeds
+  reports at info severity. `compensation_contract` packages the
+  checks provable mid-run as a trajectory contract. Plans
+  serialise with `to_dict` and `EffectPlan.from_dict`, unknown
+  fields rejected, fingerprint verified against contents. CLI
+  gains `compensations trace.json plans.json` with `--outcome`
+  and `--json`, exit code 1 on a violated verdict, and the demo
+  gains a saga segment. The seeded fault benchmark gains a
+  nineteenth scenario, a charge committing with no declared
+  compensating action, with a thirteenth clean counterpart.
+- Honest limits stated in the module and README: declared plans
+  and recorded calls only, an idempotent declaration is trusted
+  rather than verified against the server, the undo is proven
+  declared, ordered, and attempted rather than proven to restore
+  the world, and a compensation that never ran is graded on the
+  finished trace, not mid-run.
+- Seeded cases catch 8 planted breaks, 0 false positives on 8
+  clean near misses. Example in `examples/compensation.py`.
+- 27 new tests, 635 total.
+
 ## 0.14.0, 2026-12-26
 
 Approval contracts: consent bound to one exact action, checked

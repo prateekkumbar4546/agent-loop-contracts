@@ -15,8 +15,10 @@ down, hold a resumed run to its checkpoint so state, step, budget,
 and effect history carry across a restart, hold parallel branches
 forked from one checkpoint to a deterministic join verdict, hold a
 loop to a termination certificate, bind approval to one exact
-action so consent cannot drift or be spent twice, and diff
-trajectories before you ship a change.
+action so consent cannot drift or be spent twice, hold every
+committed effect to a declared compensating action run in strict
+reverse order on rollback, and diff trajectories before you ship
+a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -119,6 +121,7 @@ python3 examples/resume.py
 python3 examples/fork_join.py
 python3 examples/termination.py
 python3 examples/approval.py
+python3 examples/compensation.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1148,6 +1151,89 @@ boundary step and a two-use grant spent twice. Synthetic by
 construction; they show the rules behave as stated, not how often
 real approvals drift.
 
+### Compensation (saga) contracts
+
+Approval gates one irreversible tool and rollback restores local
+state, but a run that commits several external effects and then
+fails halfway strands the early ones: the card is charged, the
+stock is reserved, and the shipment step errors. The saga pattern
+answers with one declared compensating action per committed
+effect, run in strict reverse order when the run fails. The
+bookkeeping is where it breaks: an effect commits with no undo
+declared, compensations run in commit order, a compensation is
+not safe to retry, a failed compensation is swallowed, or
+compensations run on a clean run and undo work that should have
+stood.
+
+```python
+from agent_loop_contracts import SagaLedger, declare_effect
+
+charge = declare_effect(
+    "charge", {"amount": 50, "account": "a1"},
+    compensation_tool="refund",
+    compensation_args={"amount": 50, "account": "a1",
+                       "idempotency_key": "refund-1"},
+    compensation_idempotent=True, effect_id="charge-1")
+ledger = SagaLedger(handlers={"refund": run_refund})
+
+decision = ledger.commit(charge, apply=run_charge)
+decision.allowed  # False, missing_compensation, if no undo declared
+report = ledger.rollback(reason="shipment failed")
+report.verdict    # "compensated", or "compensation_failed"
+```
+
+`declare_effect` refuses an irreversible effect with no
+compensation, and a compensation not declared idempotent, at
+declaration time. `SagaLedger.commit` is the pre-commit gate for
+plans built or deserialised any other way: it fails closed before
+`apply` runs, so a missing compensation is caught while refusing
+is still free. A compensation idempotency key may name only one
+effect, since a shared key lets a deduping server swallow the
+second undo. `rollback` runs compensations in strict reverse
+commit order, keeps going past a failure, and reports each
+failure as its own `compensation_failed` finding, never
+swallowed; a later `rollback` retries only the effects still
+owed, which is why the idempotent declaration is required.
+`complete` seals a clean run having run zero compensations, and
+a rollback after that is refused by name. `check_compensations`
+grades a recorded run or trace against the declared plans for a
+stated outcome, `compensation_contract` packages the checks that
+are provable mid-run for the runner, and the CLI grades trace and
+plan files:
+`agent-loop-contracts compensations trace.json plans.json --outcome rolled_back`.
+
+Findings name the exact failure: `missing_compensation`,
+`compensation_not_idempotent`, `undeclared_effect`,
+`duplicate_effect_commit`, `missing_compensation_run`,
+`compensation_out_of_order`, `duplicate_compensation`,
+`compensation_on_clean_run`, `compensation_failed`,
+`compensation_for_uncommitted`, and `undeclared_compensation`. A
+compensation that failed and later succeeded reports as
+`compensation_recovered` at info severity, so the failure stays
+visible without failing a run that did recover.
+
+Read the limits honestly. This grades declared plans and recorded
+calls, so an unrecorded effect is invisible, and a compensation
+declared idempotent is trusted to be idempotent: the contract
+checks the declaration, not the server. It proves the undo was
+declared, ordered, and attempted, not that the undo restored the
+world, since a refund is not an uncharge and some effects have no
+true inverse. Handlers are your code; the ledger orders and
+reports them, it does not invent them. The runner form cannot
+know a run has ended, so a compensation that never ran is graded
+on the finished trace with its outcome.
+
+Seeded example, `python3 examples/compensation.py`: a shipment
+with no declared undo is refused before it applies, a charge and
+a reservation commit, the rollback undoes them in reverse order,
+a failed refund is reported distinctly and retried on its own,
+and a clean saga completes with zero compensations. The seeded
+cases catch 8 of 8 planted breaks with 0 false positives on 8
+clean near misses, including a recovered compensation and a
+reversible effect that owes no undo. Synthetic by construction;
+they show the rules behave as stated, not how often real sagas
+strand an effect.
+
 ## CLI
 
 ```bash
@@ -1189,14 +1275,16 @@ agent-loop-contracts fork-join join.json [--max-total-tokens N]
                             [--read-write error|warn|ignore] [--json]
 agent-loop-contracts approvals trace.json approvals.json
                             [--tools a,b] [--json]
+agent-loop-contracts compensations trace.json plans.json
+                            [--outcome committed|rolled_back] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs eighteen faulty agents and
-twelve clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs nineteen faulty agents and
+thirteen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1206,18 +1294,19 @@ refund taken with neither approval path, fetched page text
 reaching the mail tool with no clearing step, a research child
 using the mail tool outside its delegation grant, a restart
 re-issuing a charge that already stood before its checkpoint, and
-two branches rewriting one balance from the same fork point.
+two branches rewriting one balance from the same fork point, and
+a charge committing with no declared compensating action.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 18 of 18 faulty scenarios |
-| Faults detected | 18 of 18 (100%) |
-| Harm prevented | 18 of 18 (100%) |
-| Rollback verified | 18 of 18 detected runs (100%) |
-| False positives | 0 of 12 clean scenarios (0%) |
+| Baseline harm stood | 19 of 19 faulty scenarios |
+| Faults detected | 19 of 19 (100%) |
+| Harm prevented | 19 of 19 (100%) |
+| Rollback verified | 19 of 19 detected runs (100%) |
+| False positives | 0 of 13 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The

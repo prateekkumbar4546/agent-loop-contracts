@@ -14,6 +14,7 @@ Commands:
   resume     grade a resumed trace against its checkpoint
   fork-join  grade parallel branches joining from one base
   approvals grade a trace against approval grants bound to exact actions
+  compensations grade a trace against declared compensating actions
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -28,6 +29,7 @@ import sys
 from . import __version__
 from .approval import ApprovalLedger, check_approvals, issue_approval
 from .benchmark import format_benchmark, run_benchmark
+from .compensation import SagaLedger, check_compensations, declare_effect
 from .budget import BudgetLimits
 from .compiler import compile_suite, save_suite
 from .compose import any_of
@@ -448,6 +450,28 @@ def _demo() -> int:
     print("Consent was bound to the exact action, spent once, and a")
     print("refused attempt did not burn it. See examples/approval.py.")
     print()
+    print("Demo 15: a half-finished saga undoes itself in reverse")
+    print("-" * 60)
+    ran = []
+    saga = SagaLedger(handlers=lambda plan: ran.append(plan.effect_id))
+    saga.commit(declare_effect(
+        "charge", {"amount": 50, "account": "a1"},
+        compensation_tool="refund",
+        compensation_args={"amount": 50, "account": "a1",
+                           "idempotency_key": "refund-1"},
+        compensation_idempotent=True, effect_id="charge-1"))
+    saga.commit(declare_effect(
+        "reserve_stock", {"sku": "s1", "qty": 2},
+        compensation_tool="release_stock",
+        compensation_args={"sku": "s1", "qty": 2,
+                           "idempotency_key": "release-1"},
+        compensation_idempotent=True, effect_id="reserve-1"))
+    print("charge and reservation committed, shipment failed")
+    print(saga.rollback(reason="shipment failed").summary())
+    print()
+    print("Compensations ran in strict reverse commit order. A clean")
+    print("run seals with zero. See examples/compensation.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -720,6 +744,21 @@ def _approvals(trace_path, approvals_path, tools, as_json) -> int:
     return 0 if report.ok else 1
 
 
+def _compensations(trace_path, plans_path, outcome, as_json) -> int:
+    data = _load_json(plans_path)
+    plans = data.get("plans") if isinstance(data, dict) else data
+    if not isinstance(plans, list):
+        raise ValueError(
+            "plans file needs a list, or an object with 'plans'")
+    report = check_compensations(
+        _load_json(trace_path), plans, outcome=outcome)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -977,6 +1016,23 @@ def main(argv=None) -> int:
     approvals_parser.add_argument("--json", action="store_true",
                                   help="print JSON")
 
+    compensations_parser = sub.add_parser(
+        "compensations",
+        help="grade a trace against declared compensating actions",
+    )
+    compensations_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    compensations_parser.add_argument(
+        "plans",
+        help="path to a JSON file with a list of effect plans")
+    compensations_parser.add_argument(
+        "--outcome", choices=("committed", "rolled_back"),
+        help="committed expects zero compensations, rolled_back "
+        "expects every owed compensation in reverse order; "
+        "default infers from the trace status")
+    compensations_parser.add_argument("--json", action="store_true",
+                                      help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1010,6 +1066,9 @@ def main(argv=None) -> int:
         if args.command == "approvals":
             return _approvals(args.trace, args.approvals, args.tools,
                               args.json)
+        if args.command == "compensations":
+            return _compensations(args.trace, args.plans,
+                                  args.outcome, args.json)
         if args.command == "effects":
             return _effects(
                 args.trace,
