@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.19.0, 2026-12-27
+
+Inference budget contracts: prefill, decode, KV footprint, and
+latency capped as separate shapes of spend.
+
+- `ModelShape(layers, kv_heads, head_dim)` estimates KV cache
+  bytes per context token as two tensors (keys and values)
+  times layers times KV heads times head dimension times
+  `bytes_per_element`, with `kv_window_tokens` capping the
+  estimate for sliding-window attention. `InferenceBudget`
+  declares per-step caps on prefill tokens (prompt minus
+  cached), output tokens, context tokens, estimated KV bytes,
+  and latency, cumulative caps on prefill, output, and latency
+  across the run, a cap on average latency per output token,
+  and an optional floor on the cumulative prefix cache hit
+  rate after `cache_warmup_steps`. A budget with no cap is
+  refused at declaration time, and a KV cap without a model
+  shape fails at declaration, not mid-run. Both serialise with
+  `to_dict` and `from_dict`, unknown fields rejected,
+  fingerprint verified against contents.
+- `InferenceGate` is the live gate. `plan` checks a call
+  before it runs and reserves the worst case, full planned
+  output and latency, against the cumulative caps, so two live
+  plans cannot promise the same headroom twice. `settle`
+  records the actual output and latency and releases the unused
+  reservation; output or latency past the plan is refused by
+  name and recorded anyway, because the spend already
+  happened. `cancel` releases a plan whose call never ran.
+  Plans warn near a cumulative cap, plan steps only move
+  forward, and a cached prefix longer than the prompt is
+  refused.
+- `check_inference` grades a recorded run, trace, or record
+  list from `prompt_tokens`, `cached_tokens`, `output_tokens`,
+  and `latency_ms` in `args`, nested under `args["inference"]`
+  or flat, with provider-style aliases accepted. Cumulative
+  caps report at the crossing step. Findings name the failure:
+  `prefill_tokens_exceeded`, `output_tokens_exceeded`,
+  `context_tokens_exceeded`, `kv_cache_exceeded`,
+  `latency_exceeded`, `decode_latency_exceeded`,
+  `total_prefill_tokens_exceeded`,
+  `total_output_tokens_exceeded`, `total_latency_exceeded`,
+  `cache_hit_rate_below_floor`, `cached_tokens_exceed_prompt`,
+  `missing_latency`, `invalid_inference_record`, and
+  `step_regression`. `inference_contract` packages the grading
+  as a trajectory contract. A violating trace compiles into
+  regression cases with `compile_inference_regressions`, each
+  carrying the budget, model shape, totals before the bad
+  step, and recorded usage, and `check_inference_regression`
+  replays a candidate usage in that cumulative context. CLI
+  gains `inference trace.json` with per-step, cumulative,
+  cache floor, and model shape options and `--json`, exit code
+  1 on a violated verdict, and the demo gains a cache reuse
+  segment. The seeded fault benchmark gains a twenty-third
+  scenario, a long prompt resent with no prefix cache reuse,
+  with a seventeenth clean counterpart.
+- Honest limits stated in the module and README: the KV number
+  is an estimate from declared shape, not a measurement, and
+  ignores allocator overhead, fragmentation, paged block
+  rounding, and quantization metadata; cached tokens and
+  latency are trusted as recorded; one latency number cannot
+  separate time to first token from decode time; one record is
+  one sequence; a cache hit floor punishes prompts that never
+  repeat.
+- Seeded cases catch 13 planted breaks, 0 false positives on 9
+  clean near misses. Example in `examples/inference.py`.
+- 31 new tests, 753 total.
+
 ## 0.18.0, 2026-12-27
 
 Budget reservation expiry and reclamation: a stalled holder

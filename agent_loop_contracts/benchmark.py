@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-two faulty agents and sixteen clean agents, all deterministic and synthetic.
+Twenty-three faulty agents and seventeen clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -32,6 +32,7 @@ from .contracts import (
 from .delegation import DelegationGrant, delegation_contract
 from .fork_join import fork_join_contract
 from .idempotency import exactly_once
+from .inference import InferenceBudget, ModelShape, inference_contract
 from .circuit_breaker import breaker_contract
 from .lease import lease_contract
 from .provenance import no_untrusted_flow
@@ -923,6 +924,51 @@ def scenarios() -> list:
         )
     )
 
+    # 23. A loop resends a long prompt with no prefix cache
+    # reuse. The token total looks unremarkable; the prefill
+    # shape is the harm, and the KV footprint follows context.
+    shape = ModelShape(layers=32, kv_heads=8, head_dim=128)
+    inference_budget = InferenceBudget(
+        max_prefill_tokens_per_step=4000,
+        max_output_tokens_per_step=1000,
+        max_kv_bytes_per_step=shape.kv_bytes(8000),
+        max_latency_ms_per_step=5000)
+
+    def uncached_prompt(state, i):
+        state["answered"] = True
+        return StepOutcome(
+            state, tool="model_call",
+            args={"inference": {
+                "prompt_tokens": 9000, "cached_tokens": 0,
+                "output_tokens": 100, "latency_ms": 900}},
+            tokens=9100, done=True)
+
+    def cached_prompt(state, i):
+        state["answered"] = True
+        return StepOutcome(
+            state, tool="model_call",
+            args={"inference": {
+                "prompt_tokens": 7000, "cached_tokens": 6500,
+                "output_tokens": 500, "latency_ms": 2000}},
+            tokens=7500, done=True)
+
+    out.append(
+        Scenario(
+            name="uncached-long-prompt",
+            fault="loop resends a 9000 token prompt with no "
+            "prefix cache reuse, past its prefill and KV caps",
+            initial_state={"answered": False},
+            faulty_step=uncached_prompt,
+            clean_step=cached_prompt,
+            config=LoopConfig(
+                trajectory_contracts=[
+                    inference_contract(inference_budget,
+                                       shape=shape)]
+            ),
+            harm=lambda s, r: bool(s.get("answered")),
+        )
+    )
+
     return out
 
 
@@ -943,6 +989,7 @@ CLEAN_SCENARIO_NAMES = (
     "stale-lease-write",
     "retry-storm",
     "expired-reservation-spend",
+    "uncached-long-prompt",
 )
 
 

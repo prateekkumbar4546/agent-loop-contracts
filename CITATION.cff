@@ -28,12 +28,14 @@ abstract: >-
   breaker so calls stop after a declared run of consecutive
   failures and a probe after the cooldown decides recovery,
   reserves shared budget with an expiry so units earmarked for a
-  stalled holder are reclaimed into the pool, and diffs agent
-  trajectories.
+  stalled holder are reclaimed into the pool, holds model calls
+  to an inference budget capping prefill, decode, estimated KV
+  cache footprint, latency, and prefix cache reuse, and diffs
+  agent trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.18.0
+version: 0.19.0
 date-released: 2026-12-27
 license: MIT
 keywords:

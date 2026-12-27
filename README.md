@@ -23,8 +23,11 @@ that took over, hold a failing dependency to a circuit breaker so
 calls stop after a declared run of consecutive failures and a probe
 after the cooldown decides recovery, reserve shared budget with an
 expiry so units earmarked for a stalled holder are reclaimed into
-the pool instead of stranding siblings, and diff trajectories
-before you ship a change.
+the pool instead of stranding siblings, hold a model call to an
+inference budget so prefill, decode, estimated KV cache footprint,
+latency, and prefix cache reuse are capped as separate shapes of
+spend instead of hiding inside a token total, and diff
+trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -131,6 +134,7 @@ python3 examples/compensation.py
 python3 examples/lease.py
 python3 examples/circuit_breaker.py
 python3 examples/reservation.py
+python3 examples/inference.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1485,6 +1489,124 @@ exactly at the cap. Synthetic by construction; they show the
 rules behave as stated, not how often real reservations strand a
 pool.
 
+### Inference budget contracts
+
+A total token cap cannot see how a model call actually spends.
+Prefill work is the uncached part of the prompt, decode work is
+the output, the KV cache holds the whole context whether it was
+cached or not, and latency is paid per step either way. A loop
+that resends a long prompt with no prefix cache reuse, lets one
+step decode without bound, or grows context until the KV
+footprint crowds out sibling sequences stays inside a plain
+token total for a long time. An inference budget caps the shape:
+
+```python
+from agent_loop_contracts import (
+    InferenceBudget, InferenceGate, ModelShape,
+)
+
+shape = ModelShape(layers=32, kv_heads=8, head_dim=128)
+budget = InferenceBudget(
+    max_prefill_tokens_per_step=4000,
+    max_output_tokens_per_step=1000,
+    max_kv_bytes_per_step=shape.kv_bytes(8000),
+    max_latency_ms_per_step=5000,
+    max_total_prefill_tokens=10000,
+    max_total_latency_ms=20000)
+gate = InferenceGate(budget, shape)
+decision = gate.plan(0, 9000, max_output_tokens=100,
+                     latency_budget_ms=900)
+decision.allowed   # False, prefill_tokens_exceeded
+decision = gate.plan(0, 7000, cached_tokens=6500,
+                     max_output_tokens=500,
+                     latency_budget_ms=2000)
+decision.allowed   # True, prefill is only 500 tokens
+decision = gate.settle(0, 320, latency_ms=1400)
+decision.allowed   # True, unused reservation released
+```
+
+`ModelShape` turns context length into a KV byte estimate with
+the standard arithmetic: two tensors (keys and values) times
+layers times KV heads times head dimension times bytes per
+element, so the shape above estimates 131,072 bytes per context
+token. `bytes_per_element` covers fp8 or packed storage, and
+`kv_window_tokens` caps the estimate for sliding-window
+attention. `InferenceBudget` declares per-step caps on prefill
+(prompt minus cached), output, context (prompt plus output,
+cached part included), estimated KV bytes, and latency, plus
+cumulative caps on prefill, output, and latency across the run,
+a cap on average latency per output token, and an optional
+floor on the cumulative prefix cache hit rate after a warmup,
+so a cold first prompt is not a violation. A budget with no cap
+at all is refused at declaration time.
+
+`InferenceGate.plan` checks a call before it runs and reserves
+the worst case, full planned output and latency, against the
+cumulative caps, so two live plans cannot promise the same
+headroom twice. `settle` records the actual output and latency
+and releases the rest of the reservation, so a short answer
+does not strand budget. Output or latency past the plan is
+refused by name and recorded anyway, because the spend already
+happened; the refusal is the signal to fix the caller.
+`cancel` releases a plan whose call never ran. Plans warn when
+they bring a cumulative cap near its limit, following the
+budget governor.
+
+`check_inference` grades a recorded run or trace after the
+fact. A graded record carries `prompt_tokens`, `cached_tokens`,
+`output_tokens`, and `latency_ms` in `args`, nested under
+`args["inference"]` or flat, with `input_tokens`,
+`completion_tokens`, and `duration_ms` accepted as aliases.
+Cumulative caps report at the step that crosses them, not on
+every later step. `inference_contract` packages the grading
+for the runner, and the CLI grades trace files:
+`agent-loop-contracts inference trace.json
+--max-prefill-tokens-per-step 4000`. A violating trace compiles
+into regression cases with `compile_inference_regressions`:
+each case carries the budget, the model shape, the cumulative
+totals before the bad step, and the recorded usage, so
+`check_inference_regression` replays a candidate usage in the
+same cumulative context instead of in isolation. Budgets and
+shapes serialise with a fingerprint, so edited contents are
+rejected.
+
+Findings name the exact failure: `prefill_tokens_exceeded`,
+`output_tokens_exceeded`, `context_tokens_exceeded`,
+`kv_cache_exceeded`, `latency_exceeded`,
+`decode_latency_exceeded`, `total_prefill_tokens_exceeded`,
+`total_output_tokens_exceeded`, `total_latency_exceeded`,
+`cache_hit_rate_below_floor`, `cached_tokens_exceed_prompt`,
+`missing_latency`, `invalid_inference_record`, and
+`step_regression`.
+
+Read the limits honestly. The KV number is an estimate from the
+declared shape, not a measurement: allocator overhead,
+fragmentation, paged block rounding, and quantization metadata
+are not counted, and a shape that does not match the served
+model estimates the wrong footprint with complete confidence.
+Cached tokens are trusted as recorded; wire them to provider or
+server usage data, not to model output. Latency is one number
+per step, so time to first token and per-token decode time
+cannot be separated from it; the per-output-token cap is an
+average over the step, queueing included. One record is one
+sequence, so batching shows up only as the totals you record. A
+cache hit floor punishes a workload whose prompts genuinely
+never repeat, and the cumulative rate includes the warmup
+prompts, so set the floor only where reuse is expected. This
+governs spend shape, not answer quality.
+
+Seeded example, `python3 examples/inference.py`: an uncached
+9,000 token prompt is refused before the call runs, a 7,000
+token prompt with 6,500 cached plans and settles cleanly, and
+a trace crossing the run prefill cap compiles into a regression
+case whose recorded usage replays as a violation while a cached
+fix passes. The seeded cases catch 13 of 13 planted breaks with
+0 false positives on 9 clean near misses, including a long
+prompt carried by prefix cache, caps met exactly, and a
+sliding window bounding the KV estimate. Synthetic by
+construction; they show the rules behave as stated, not how
+often real loops waste prefill.
+
 ## CLI
 
 ```bash
@@ -1540,14 +1662,29 @@ agent-loop-contracts reservations trace.json --capacity N
                             [--max-ttl-steps N]
                             [--max-lifetime-steps N]
                             [--max-holder-share X] [--json]
+agent-loop-contracts inference trace.json [--tools a,b]
+                            [--max-prefill-tokens-per-step N]
+                            [--max-output-tokens-per-step N]
+                            [--max-context-tokens-per-step N]
+                            [--max-kv-bytes-per-step N]
+                            [--max-latency-ms-per-step X]
+                            [--max-ms-per-output-token X]
+                            [--max-total-prefill-tokens N]
+                            [--max-total-output-tokens N]
+                            [--max-total-latency-ms X]
+                            [--min-cache-hit-rate X]
+                            [--cache-warmup-steps N]
+                            [--layers N --kv-heads N --head-dim N]
+                            [--bytes-per-element X]
+                            [--kv-window-tokens N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-two faulty agents and
-sixteen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-three faulty agents and
+seventeen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1563,18 +1700,19 @@ a paused worker writing under a stale fencing token after a
 takeover, a loop that keeps calling a dependency after three
 consecutive failures opened its circuit breaker, and a stalled
 holder spending against a budget reservation after its unspent
-units were reclaimed at expiry.
+units were reclaimed at expiry, and a loop resending a long
+prompt with no prefix cache reuse, past its prefill and KV caps.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 22 of 22 faulty scenarios |
-| Faults detected | 22 of 22 (100%) |
-| Harm prevented | 22 of 22 (100%) |
-| Rollback verified | 22 of 22 detected runs (100%) |
-| False positives | 0 of 16 clean scenarios (0%) |
+| Baseline harm stood | 23 of 23 faulty scenarios |
+| Faults detected | 23 of 23 (100%) |
+| Harm prevented | 23 of 23 (100%) |
+| Rollback verified | 23 of 23 detected runs (100%) |
+| False positives | 0 of 17 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -1639,6 +1777,11 @@ for evals on your own workload. The benchmark code is in
   outcome. Outcomes are trusted as recorded, step indexes are the
   cooldown clock, an unsettled probe holds its slot, and a
   dependency that never fails three times in a row never trips.
+- Inference budgets grade recorded usage and a declared model
+  shape. The KV footprint is an estimate, not a measurement,
+  cached tokens and latency are trusted as recorded, and one
+  record is one sequence. Wire usage to provider or server
+  data and keep the shape matched to the served model.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -1650,7 +1793,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-695 tests, standard library only, no network.
+753 tests, standard library only, no network.
 
 ## Roadmap
 

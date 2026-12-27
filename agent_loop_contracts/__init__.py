@@ -37,8 +37,13 @@ probe reopens the breaker with a grown cooldown instead of a fixed
 retry drumbeat. Reserve shared budget with an expiry, so units
 earmarked for a stalled holder are reclaimed into the pool at the
 expiry step instead of stranding siblings, and a late spend
-against the expired reservation is refused by name. Diff
-trajectories before shipping a change.
+against the expired reservation is refused by name. Hold a model
+call to an inference budget, so prefill, decode, estimated KV
+cache footprint, latency, and prefix cache reuse are capped per
+step and per run instead of hiding inside a token total, and a
+violating trace compiles into regression cases that replay the
+bad step in its cumulative context. Diff trajectories before
+shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -180,6 +185,20 @@ from .fuzz import (
     mutate_state,
     seeded_fuzz_cases,
 )
+from .inference import (
+    InferenceBudget,
+    InferenceDecision,
+    InferenceFinding,
+    InferenceGate,
+    InferenceReport,
+    ModelShape,
+    check_inference,
+    check_inference_regression,
+    compile_inference_regressions,
+    evaluate_inference,
+    inference_contract,
+    seeded_inference_cases,
+)
 from .idempotency import (
     EffectFinding,
     EffectLedger,
@@ -271,7 +290,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.18.0"
+__version__ = "0.19.0"
 
 __all__ = [
     "__version__",
@@ -319,6 +338,12 @@ __all__ = [
     "EvalCase",
     "EvalResult",
     "ForkJoinContract",
+    "InferenceBudget",
+    "InferenceDecision",
+    "InferenceFinding",
+    "InferenceGate",
+    "InferenceReport",
+    "ModelShape",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
@@ -372,6 +397,12 @@ __all__ = [
     "check_deadlines",
     "check_delegation",
     "check_fork_join",
+    "check_inference",
+    "check_inference_regression",
+    "compile_inference_regressions",
+    "evaluate_inference",
+    "inference_contract",
+    "seeded_inference_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",

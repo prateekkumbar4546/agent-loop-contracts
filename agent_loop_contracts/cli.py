@@ -18,6 +18,7 @@ Commands:
   leases    grade a trace for lease fencing on shared resources
   breakers  grade a trace against circuit breaker policies
   reservations grade a trace for budget reservation expiry and reclamation
+  inference  grade a trace against an inference budget for model calls
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -50,6 +51,12 @@ from .diff import diff_trajectories
 from .fork_join import Branch, fork_join_contract, join_branches
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
+from .inference import (
+    InferenceBudget,
+    InferenceGate,
+    ModelShape,
+    check_inference,
+)
 from .circuit_breaker import BreakerPolicy, CircuitBreaker, check_breakers
 from .lease import LeaseLedger, check_leases
 from .provenance import check_provenance, no_untrusted_flow
@@ -537,6 +544,35 @@ def _demo() -> int:
     print("Unspent units return at expiry instead of stranding "
           "siblings. See examples/reservation.py.")
     print()
+    print("Demo 19: a long prompt is only cheap with cache reuse")
+    print("-" * 60)
+    shape = ModelShape(layers=32, kv_heads=8, head_dim=128)
+    gate = InferenceGate(
+        InferenceBudget(
+            max_prefill_tokens_per_step=4000,
+            max_output_tokens_per_step=1000,
+            max_kv_bytes_per_step=shape.kv_bytes(8000),
+            max_latency_ms_per_step=5000,
+            max_total_latency_ms=20000),
+        shape)
+    refused = gate.plan(0, 9000, max_output_tokens=100,
+                        latency_budget_ms=900)
+    print("uncached 9000 token prompt: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    planned = gate.plan(0, 7000, cached_tokens=6500,
+                        max_output_tokens=500,
+                        latency_budget_ms=2000)
+    settled = gate.settle(0, 320, latency_ms=1400)
+    print("7000 token prompt with 6500 cached: allowed=%s, "
+          "prefill=%d, settled output=%d, cache hit rate=%.0f%%"
+          % (planned.allowed, planned.prefill_tokens,
+             settled.output_tokens,
+             100 * settled.cache_hit_rate))
+    print()
+    print("Prefill, decode, KV footprint, and latency are capped "
+          "as")
+    print("separate shapes of spend. See examples/inference.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -859,6 +895,40 @@ def _reservations(trace_path, args) -> int:
         max_ttl_steps=args.max_ttl_steps,
         max_lifetime_steps=args.max_lifetime_steps,
         max_holder_share=args.max_holder_share)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _inference(trace_path, args) -> int:
+    budget = InferenceBudget(
+        max_prefill_tokens_per_step=args.max_prefill_tokens_per_step,
+        max_output_tokens_per_step=args.max_output_tokens_per_step,
+        max_context_tokens_per_step=args.max_context_tokens_per_step,
+        max_kv_bytes_per_step=args.max_kv_bytes_per_step,
+        max_latency_ms_per_step=args.max_latency_ms_per_step,
+        max_ms_per_output_token=args.max_ms_per_output_token,
+        max_total_prefill_tokens=args.max_total_prefill_tokens,
+        max_total_output_tokens=args.max_total_output_tokens,
+        max_total_latency_ms=args.max_total_latency_ms,
+        min_cache_hit_rate=args.min_cache_hit_rate,
+        cache_warmup_steps=args.cache_warmup_steps)
+    shape = None
+    shape_values = (args.layers, args.kv_heads, args.head_dim)
+    if any(value is not None for value in shape_values):
+        if any(value is None for value in shape_values):
+            raise ValueError(
+                "--layers, --kv-heads, and --head-dim go together")
+        shape = ModelShape(
+            layers=args.layers, kv_heads=args.kv_heads,
+            head_dim=args.head_dim,
+            bytes_per_element=args.bytes_per_element,
+            kv_window_tokens=args.kv_window_tokens)
+    report = check_inference(
+        _load_json(trace_path), budget, shape=shape,
+        tools=_split(args.tools) or None)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
@@ -1210,6 +1280,58 @@ def main(argv=None) -> int:
     reservations_parser.add_argument("--json", action="store_true",
                                      help="print JSON")
 
+    inference_parser = sub.add_parser(
+        "inference",
+        help="grade a trace against an inference budget",
+    )
+    inference_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    inference_parser.add_argument(
+        "--tools",
+        help="comma separated model call tools to grade; default "
+        "is any record carrying inference usage in args")
+    for flag, help_text in (
+            ("--max-prefill-tokens-per-step",
+             "cap on uncached prompt tokens per step"),
+            ("--max-output-tokens-per-step",
+             "cap on output tokens per step"),
+            ("--max-context-tokens-per-step",
+             "cap on prompt plus output tokens per step"),
+            ("--max-kv-bytes-per-step",
+             "cap on estimated KV cache bytes per step, needs "
+             "the model shape options"),
+            ("--max-total-prefill-tokens",
+             "cap on uncached prompt tokens across the run"),
+            ("--max-total-output-tokens",
+             "cap on output tokens across the run"),
+            ("--layers", "model layers, for the KV estimate"),
+            ("--kv-heads", "KV heads per layer"),
+            ("--head-dim", "dimension of one KV head"),
+            ("--kv-window-tokens",
+             "sliding window cap on tokens held in KV"),
+            ("--cache-warmup-steps",
+             "graded steps before the cache hit floor applies")):
+        inference_parser.add_argument(flag, type=int, help=help_text)
+    for flag, help_text in (
+            ("--max-latency-ms-per-step",
+             "cap on latency per step, in milliseconds"),
+            ("--max-ms-per-output-token",
+             "cap on average latency per output token"),
+            ("--max-total-latency-ms",
+             "cap on latency across the run, in milliseconds"),
+            ("--min-cache-hit-rate",
+             "floor on the cumulative prefix cache hit rate, "
+             "for example 0.5"),
+            ("--bytes-per-element",
+             "KV storage bytes per element, 2 for fp16, 1 for "
+             "fp8 (default 2)")):
+        inference_parser.add_argument(flag, type=float,
+                                      help=help_text)
+    inference_parser.set_defaults(bytes_per_element=2.0,
+                                  cache_warmup_steps=0)
+    inference_parser.add_argument("--json", action="store_true",
+                                  help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1252,6 +1374,8 @@ def main(argv=None) -> int:
             return _breakers(args.trace, args)
         if args.command == "reservations":
             return _reservations(args.trace, args)
+        if args.command == "inference":
+            return _inference(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,
