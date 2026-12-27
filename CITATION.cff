@@ -24,12 +24,15 @@ abstract: >-
   committed effect to a declared idempotent compensating action
   run in strict reverse order on rollback, fences shared resources
   with lease tokens that only increase so a stale holder cannot
-  overwrite a takeover, and diffs agent trajectories.
+  overwrite a takeover, holds a failing dependency to a circuit
+  breaker so calls stop after a declared run of consecutive
+  failures and a probe after the cooldown decides recovery, and
+  diffs agent trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.16.0
-date-released: 2026-12-26
+version: 0.17.0
+date-released: 2026-12-27
 license: MIT
 keywords:
   - agents

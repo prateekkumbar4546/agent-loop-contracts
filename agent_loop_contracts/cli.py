@@ -16,6 +16,7 @@ Commands:
   approvals grade a trace against approval grants bound to exact actions
   compensations grade a trace against declared compensating actions
   leases    grade a trace for lease fencing on shared resources
+  breakers  grade a trace against circuit breaker policies
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -48,6 +49,7 @@ from .diff import diff_trajectories
 from .fork_join import Branch, fork_join_contract, join_branches
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
+from .circuit_breaker import BreakerPolicy, CircuitBreaker, check_breakers
 from .lease import LeaseLedger, check_leases
 from .provenance import check_provenance, no_untrusted_flow
 from .resume import Checkpoint, check_resume, resume_contract
@@ -489,6 +491,30 @@ def _demo() -> int:
     print("The stale holder is refused by token arithmetic, not by")
     print("timing luck. See examples/lease.py.")
     print()
+    print("Demo 17: a failing dependency stops getting called")
+    print("-" * 60)
+    breaker = CircuitBreaker("payments")
+    for step in range(3):
+        decision = breaker.call(
+            step,
+            apply=lambda: (_ for _ in ()).throw(
+                RuntimeError("payments down")))
+        print("call at step %d: allowed=%s [%s]"
+              % (step, decision.allowed, decision.kind))
+    ran = []
+    refused = breaker.call(3, apply=lambda: ran.append(1))
+    print("call at step 3: allowed=%s [%s] retry at step %d, "
+          "callable ran: %s"
+          % (refused.allowed, refused.kind, refused.retry_step,
+             bool(ran)))
+    probe = breaker.call(7, apply=lambda: "receipt")
+    print("probe at step 7: allowed=%s [%s]"
+          % (probe.allowed, probe.kind))
+    print()
+    print("Three failures opened the breaker, the next call was")
+    print("refused before it ran, and one probe after the cooldown")
+    print("closed it. See examples/circuit_breaker.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -787,6 +813,24 @@ def _leases(trace_path, write_tools, as_json) -> int:
     return 0 if report.ok else 1
 
 
+def _breakers(trace_path, args) -> int:
+    policy = BreakerPolicy(
+        failure_threshold=args.failure_threshold,
+        cooldown_steps=args.cooldown_steps,
+        half_open_probes=args.half_open_probes,
+        success_threshold=args.success_threshold,
+        backoff_factor=args.backoff_factor,
+        max_cooldown_steps=args.max_cooldown_steps)
+    report = check_breakers(
+        _load_json(trace_path), policies=policy,
+        tools=_split(args.tools) or None)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -1073,6 +1117,40 @@ def main(argv=None) -> int:
     leases_parser.add_argument("--json", action="store_true",
                                help="print JSON")
 
+    breakers_parser = sub.add_parser(
+        "breakers",
+        help="grade a trace against circuit breaker policies",
+    )
+    breakers_parser.add_argument("trace",
+                                 help="path to a trace JSON file")
+    breakers_parser.add_argument(
+        "--tools",
+        help="comma separated dependency tools to grade; default "
+        "is any record naming a dependency in args")
+    breakers_parser.add_argument(
+        "--failure-threshold", type=int, default=3,
+        help="consecutive failures that open the breaker "
+        "(default 3)")
+    breakers_parser.add_argument(
+        "--cooldown-steps", type=int, default=5,
+        help="steps refused before a probe is admitted "
+        "(default 5)")
+    breakers_parser.add_argument(
+        "--half-open-probes", type=int, default=1,
+        help="probe calls admitted while half-open (default 1)")
+    breakers_parser.add_argument(
+        "--success-threshold", type=int, default=1,
+        help="probe successes needed to close (default 1)")
+    breakers_parser.add_argument(
+        "--backoff-factor", type=float, default=2.0,
+        help="cooldown growth on each reopening (default 2.0, "
+        "1.0 keeps it fixed)")
+    breakers_parser.add_argument(
+        "--max-cooldown-steps", type=int,
+        help="cap on the grown cooldown")
+    breakers_parser.add_argument("--json", action="store_true",
+                                 help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1111,6 +1189,8 @@ def main(argv=None) -> int:
                                   args.outcome, args.json)
         if args.command == "leases":
             return _leases(args.trace, args.write_tools, args.json)
+        if args.command == "breakers":
+            return _breakers(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

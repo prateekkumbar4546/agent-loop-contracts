@@ -19,7 +19,10 @@ action so consent cannot drift or be spent twice, hold every
 committed effect to a declared compensating action run in strict
 reverse order on rollback, fence shared resources with lease tokens
 that only increase so a paused worker cannot overwrite the worker
-that took over, and diff trajectories before you ship a change.
+that took over, hold a failing dependency to a circuit breaker so
+calls stop after a declared run of consecutive failures and a probe
+after the cooldown decides recovery, and diff trajectories before
+you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -124,6 +127,7 @@ python3 examples/termination.py
 python3 examples/approval.py
 python3 examples/compensation.py
 python3 examples/lease.py
+python3 examples/circuit_breaker.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1309,6 +1313,81 @@ identical re-acquire retry, and independent tokens on two
 resources. Synthetic by construction; they show the rules behave
 as stated, not how often real workers pause past a lease.
 
+### Circuit breaker contracts
+
+Budget caps total spend and stall detection catches a loop cycling
+through legal states, but neither stops the retry storm: a
+dependency starts failing and the loop keeps calling it every step,
+paying full price for each failure and hammering a service that is
+already down. Every call is locally legal. The circuit breaker
+states the stop rule as a contract. After a declared number of
+consecutive failures the breaker opens and calls are refused before
+they run, for a declared cooldown in steps. Then the breaker is
+half-open: a small number of probe calls are admitted, enough probe
+successes close it, and one probe failure reopens it at once with
+the cooldown grown by a backoff factor up to a declared cap, so a
+dependency that keeps failing is probed less and less often. A
+success while closed resets the consecutive failure count, so a
+dependency that fails twice, recovers, and fails twice more never
+trips a threshold of three.
+
+```python
+from agent_loop_contracts import BreakerPolicy, CircuitBreaker
+
+breaker = CircuitBreaker(
+    "payments",
+    BreakerPolicy(failure_threshold=3, cooldown_steps=5))
+decision = breaker.call(step, apply=charge_card)
+decision.allowed  # False once open; charge_card never ran
+decision.retry_step  # first step a probe may test recovery
+```
+
+`admit` reserves a slot and every admission must be settled with
+`record_success` or `record_failure`; an outcome with no admission
+behind it is refused, so successes cannot be invented to close a
+breaker and failures cannot be invented to trip one. `call` runs a
+callable through the gate and settles it from the outcome. A late
+outcome from a call admitted before the breaker tripped is named
+and ignored: it neither closes the breaker nor extends the
+cooldown, since only a probe admitted after the cooldown is
+evidence the dependency recovered. `BreakerLedger` holds one
+breaker per dependency and fails closed on a dependency nobody
+registered. The step clock only moves forward per breaker, so a
+stale clock cannot make a cooldown look finished. `check_breakers`
+grades a recorded run or trace after the fact from records naming a
+dependency and an outcome in `args`, `breaker_contract` packages
+the grading for the runner, and the CLI grades trace files:
+`agent-loop-contracts breakers trace.json --failure-threshold 3`.
+
+Findings name the exact failure: `call_while_open`,
+`probe_limit_exceeded`, `unknown_dependency`,
+`invalid_breaker_record`, and `step_regression`. A success recorded
+while the breaker is open is still a call that should have been
+refused, and it does not close the breaker in the grading either.
+
+Read the limits honestly. The breaker only governs calls that pass
+through the gate, and grading only sees calls the trace recorded
+with a dependency and an outcome. Outcomes are trusted as recorded,
+so wire them to the real result of the call, not model output.
+Step indexes are the cooldown clock, so a cooldown in steps says
+nothing about wall time. An admitted probe that is never settled
+holds its slot and the breaker stays half-open. Consecutive
+failures are the trip signal; a dependency failing half its calls
+forever without three in a row never trips. This proves calls
+stopped when the contract said stop, not that the fallback path
+was wise.
+
+Seeded example, `python3 examples/circuit_breaker.py`: payments
+fails three times and the breaker opens, the next call is refused
+before it runs, a probe after the cooldown fails and reopens the
+breaker with the cooldown doubled, and a later probe succeeds and
+closes it. The seeded cases catch 9 of 9 planted breaks with 0
+false positives on 9 clean near misses, including a success
+resetting the count below the threshold, the escalated cooldown
+respected, a two-probe close, and independent breakers on two
+dependencies. Synthetic by construction; they show the rules behave
+as stated, not how often real dependencies fail in runs.
+
 ## CLI
 
 ```bash
@@ -1353,14 +1432,21 @@ agent-loop-contracts approvals trace.json approvals.json
 agent-loop-contracts compensations trace.json plans.json
                             [--outcome committed|rolled_back] [--json]
 agent-loop-contracts leases trace.json [--write-tools a,b] [--json]
+agent-loop-contracts breakers trace.json [--tools a,b]
+                            [--failure-threshold N]
+                            [--cooldown-steps N]
+                            [--half-open-probes N]
+                            [--success-threshold N]
+                            [--backoff-factor X]
+                            [--max-cooldown-steps N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty faulty agents and
-fourteen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-one faulty agents and
+fifteen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1371,20 +1457,21 @@ reaching the mail tool with no clearing step, a research child
 using the mail tool outside its delegation grant, a restart
 re-issuing a charge that already stood before its checkpoint, and
 two branches rewriting one balance from the same fork point,
-a charge committing with no declared compensating action, and
+a charge committing with no declared compensating action,
 a paused worker writing under a stale fencing token after a
-takeover.
+takeover, and a loop that keeps calling a dependency after three
+consecutive failures opened its circuit breaker.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 20 of 20 faulty scenarios |
-| Faults detected | 20 of 20 (100%) |
-| Harm prevented | 20 of 20 (100%) |
-| Rollback verified | 20 of 20 detected runs (100%) |
-| False positives | 0 of 14 clean scenarios (0%) |
+| Baseline harm stood | 21 of 21 faulty scenarios |
+| Faults detected | 21 of 21 (100%) |
+| Harm prevented | 21 of 21 (100%) |
+| Rollback verified | 21 of 21 detected runs (100%) |
+| False positives | 0 of 15 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -1444,6 +1531,11 @@ for evals on your own workload. The benchmark code is in
   bypasses `authorize_write` and records no token is invisible,
   holder names are trusted as recorded, and step indexes, not wall
   time, are the expiry clock.
+- Circuit breakers govern only calls that pass through the gate,
+  and grading sees only calls recorded with a dependency and an
+  outcome. Outcomes are trusted as recorded, step indexes are the
+  cooldown clock, an unsettled probe holds its slot, and a
+  dependency that never fails three times in a row never trips.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -1455,7 +1547,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-664 tests, standard library only, no network.
+695 tests, standard library only, no network.
 
 ## Roadmap
 

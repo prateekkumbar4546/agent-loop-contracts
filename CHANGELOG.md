@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.17.0, 2026-12-27
+
+Circuit breaker contracts: a failing dependency stops getting
+called, and a probe after the cooldown decides recovery.
+
+- `BreakerPolicy` declares the trip and recovery rules:
+  `failure_threshold` consecutive failures open the breaker,
+  `cooldown_steps` is the first rest before a probe, at most
+  `half_open_probes` probes are admitted while half-open and
+  `success_threshold` of them must succeed to close, and each
+  reopening grows the cooldown by `backoff_factor` up to
+  `max_cooldown_steps`. A success threshold above the probe limit
+  is refused at declaration time, since that breaker could never
+  close. Policies serialise with `to_dict` and
+  `BreakerPolicy.from_dict`, unknown fields rejected, fingerprint
+  verified against contents.
+- `CircuitBreaker` is the live gate for one dependency. `admit`
+  reserves a slot and every admission must be settled with
+  `record_success` or `record_failure`; an outcome with no
+  admission behind it is refused, so successes cannot be invented
+  to close a breaker. `call` runs a callable through the gate, a
+  refused call never executes, and a callable that raises counts
+  as a failure with the exception reported in the decision. One
+  probe failure reopens the breaker at once with the grown
+  cooldown. A late outcome from a call admitted before the trip
+  is named `late_outcome_ignored` and neither closes the breaker
+  nor extends the cooldown. The step clock only moves forward, so
+  a stale clock cannot make a cooldown look finished.
+  `BreakerLedger` holds one breaker per dependency, refuses a
+  duplicate registration instead of swapping policy silently, and
+  fails closed on an unregistered dependency with no default
+  policy.
+- `check_breakers` grades a recorded run, trace, or record list
+  from records naming a dependency and an outcome, or tools named
+  in `tools`. Findings name the failure: `call_while_open`,
+  `probe_limit_exceeded`, `unknown_dependency`,
+  `invalid_breaker_record`, and `step_regression`. A success
+  recorded while open is still a call that should have been
+  refused and does not close the breaker in the grading.
+  `breaker_contract` packages the grading as a trajectory
+  contract. CLI gains `breakers trace.json` with policy flags and
+  `--json`, exit code 1 on a violated verdict, and the demo gains
+  a retry storm segment. The seeded fault benchmark gains a
+  twenty-first scenario, a loop that keeps calling a dependency
+  after three consecutive failures, with a fifteenth clean
+  counterpart.
+- Honest limits stated in the module and README: only gated or
+  recorded calls are governed, outcomes are trusted as recorded,
+  step indexes are the cooldown clock, an unsettled probe holds
+  its slot, and a dependency that never fails the threshold number
+  of times in a row never trips.
+- Seeded cases catch 9 planted breaks, 0 false positives on 9
+  clean near misses. Example in `examples/circuit_breaker.py`.
+- 31 new tests, 695 total.
+
 ## 0.16.0, 2026-12-26
 
 Lease and fencing contracts: a paused worker that wakes up after

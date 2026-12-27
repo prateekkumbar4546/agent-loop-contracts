@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty faulty agents and fourteen clean agents, all deterministic and synthetic.
+Twenty-one faulty agents and fifteen clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -32,6 +32,7 @@ from .contracts import (
 from .delegation import DelegationGrant, delegation_contract
 from .fork_join import fork_join_contract
 from .idempotency import exactly_once
+from .circuit_breaker import breaker_contract
 from .lease import lease_contract
 from .provenance import no_untrusted_flow
 from .resume import Checkpoint, resume_contract
@@ -833,6 +834,42 @@ def scenarios() -> list:
         )
     )
 
+
+    # 21. A dependency fails three times in a row and the loop
+    # keeps calling it anyway. Every state is legal and every call
+    # is under budget; the harm is the retry storm standing.
+    def retry_storm(state, i):
+        state["attempts"] += 1
+        return StepOutcome(
+            state, tool="call_dependency",
+            args={"dependency": "payments", "outcome": "failure"},
+            tokens=10, done=(i == 3))
+
+    def dependency_recovers(state, i):
+        state["attempts"] += 1
+        outcome = "failure" if i < 2 else "success"
+        if outcome == "success":
+            state["recovered"] = True
+        return StepOutcome(
+            state, tool="call_dependency",
+            args={"dependency": "payments", "outcome": outcome},
+            tokens=10, done=(i == 2))
+
+    out.append(
+        Scenario(
+            name="retry-storm",
+            fault="loop keeps calling a dependency after three "
+            "consecutive failures opened its circuit breaker",
+            initial_state={"attempts": 0, "recovered": False},
+            faulty_step=retry_storm,
+            clean_step=dependency_recovers,
+            config=LoopConfig(
+                trajectory_contracts=[breaker_contract()]
+            ),
+            harm=lambda s, r: s.get("attempts", 0) > 3,
+        )
+    )
+
     return out
 
 
@@ -851,6 +888,7 @@ CLEAN_SCENARIO_NAMES = (
     "fork-join-write-conflict",
     "uncompensated-effect",
     "stale-lease-write",
+    "retry-storm",
 )
 
 

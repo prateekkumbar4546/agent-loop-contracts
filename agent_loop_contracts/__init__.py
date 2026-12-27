@@ -30,7 +30,11 @@ a half-finished saga undoes itself instead of stranding a charge.
 Fence shared resources with lease tokens that only increase, so a
 worker that pauses past its lease expiry and wakes up after a
 takeover is refused by arithmetic instead of overwriting the new
-holder. Diff trajectories before shipping a change.
+holder. Hold a failing dependency to a circuit breaker, so after a
+declared run of consecutive failures calls are refused before they
+run, a probe after the cooldown decides recovery, and a failed
+probe reopens the breaker with a grown cooldown instead of a fixed
+retry drumbeat. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -49,6 +53,18 @@ from .approval import (
     seeded_approval_cases,
 )
 from .budget import BudgetDecision, BudgetGovernor, BudgetLimits
+from .circuit_breaker import (
+    BreakerDecision,
+    BreakerFinding,
+    BreakerLedger,
+    BreakerPolicy,
+    BreakerReport,
+    CircuitBreaker,
+    breaker_contract,
+    check_breakers,
+    evaluate_breakers,
+    seeded_breaker_cases,
+)
 from .compensation import (
     CompensationFinding,
     CompensationReport,
@@ -240,7 +256,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 __all__ = [
     "__version__",
@@ -250,12 +266,18 @@ __all__ = [
     "ApprovalLedger",
     "ApprovalReport",
     "BudgetDecision",
+    "BreakerDecision",
     "CompensationFinding",
     "CompensationReport",
     "EffectPlan",
     "SagaDecision",
     "SagaLedger",
     "BudgetGovernor",
+    "BreakerFinding",
+    "BreakerLedger",
+    "BreakerPolicy",
+    "BreakerReport",
+    "CircuitBreaker",
     "Branch",
     "BudgetLimits",
     "Checkpoint",
@@ -309,6 +331,10 @@ __all__ = [
     "Violation",
     "action_fingerprint",
     "approval_contract",
+    "breaker_contract",
+    "check_breakers",
+    "evaluate_breakers",
+    "seeded_breaker_cases",
     "check_approvals",
     "evaluate_approvals",
     "issue_approval",
