@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.16.0, 2026-12-26
+
+Lease and fencing contracts: a paused worker that wakes up after
+a takeover is fenced out by token arithmetic, not timing luck.
+
+- `LeaseLedger.acquire` mints a fencing token per resource that
+  only ever increases, across takeover, release, and expiry, and
+  refuses while another holder's lease is live. The same holder
+  acquiring again renews at the same token instead of fencing
+  itself. `LeaseLedger.authorize_write` is the pre-write gate:
+  holder, token, release, and expiry are checked before `apply`
+  runs, so a write under a stale, unknown, expired, released, or
+  wrong-holder token never happens, and an `apply` that raises is
+  reported as `write_failed` with the outcome stated as unknown.
+  Renewal keeps the token while authority stands and is refused
+  after expiry or release, since lapsed authority must be
+  re-acquired at a higher token. The step clock only moves
+  forward per resource, so a stale clock cannot make an expired
+  lease look live. Duplicate release is idempotent, and release
+  by a non-holder is refused by name.
+- `check_leases` grades a recorded run, trace, or record list
+  from `acquire_lease`, `renew_lease`, and `release_lease`
+  records plus write records presenting a resource and token, or
+  tools named in `write_tools`. Findings name the failure:
+  overlapping lease, token regression or reuse, stale write,
+  unknown token write, write without lease or token, wrong
+  holder write, lease id mismatch, expired write, write after
+  release, release by non-holder, and stale, unknown, wrong
+  holder, after expiry, after release, or without lease renewals.
+  An identical re-acquire by the live holder is a retry, a
+  duplicate release reports at info severity, and token gaps are
+  allowed. `lease_contract` packages the grading as a trajectory
+  contract. Grants serialise with `to_dict` and
+  `LeaseGrant.from_dict`, unknown fields rejected, fingerprint
+  verified against contents. CLI gains `leases trace.json` with
+  `--write-tools` and `--json`, exit code 1 on a violated
+  verdict, and the demo gains a fencing segment. The seeded
+  fault benchmark gains a twentieth scenario, a paused worker
+  writing under a stale token after a takeover, with a
+  fourteenth clean counterpart.
+- Honest limits stated in the module and README: fencing covers
+  writers that present a token to the gate, a bypassing write
+  with no recorded token is invisible, holder names are trusted
+  as recorded, and step indexes are the expiry clock.
+- Seeded cases catch 9 planted breaks, 0 false positives on 9
+  clean near misses. Example in `examples/lease.py`.
+- 29 new tests, 664 total.
+
 ## 0.15.0, 2026-12-26
 
 Compensation (saga) contracts: every committed effect held to a

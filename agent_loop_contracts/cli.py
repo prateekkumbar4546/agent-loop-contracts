@@ -15,6 +15,7 @@ Commands:
   fork-join  grade parallel branches joining from one base
   approvals grade a trace against approval grants bound to exact actions
   compensations grade a trace against declared compensating actions
+  leases    grade a trace for lease fencing on shared resources
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -47,6 +48,7 @@ from .diff import diff_trajectories
 from .fork_join import Branch, fork_join_contract, join_branches
 from .fuzz import fuzz_contracts
 from .idempotency import effect_ledger, exactly_once, replay_safety
+from .lease import LeaseLedger, check_leases
 from .provenance import check_provenance, no_untrusted_flow
 from .resume import Checkpoint, check_resume, resume_contract
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -472,6 +474,21 @@ def _demo() -> int:
     print("Compensations ran in strict reverse commit order. A clean")
     print("run seals with zero. See examples/compensation.py.")
     print()
+    print("Demo 16: a paused worker wakes up fenced out")
+    print("-" * 60)
+    leases = LeaseLedger()
+    leases.acquire("record-1", "worker-a", 0, ttl_steps=2)
+    leases.acquire("record-1", "worker-b", 2, ttl_steps=5)
+    print("worker-a leased at token 1, paused past expiry; "
+          "worker-b took over at token 2")
+    for holder, token in (("worker-b", 2), ("worker-a", 1)):
+        decision = leases.authorize_write("record-1", holder, token, 3)
+        print("%s writes at token %d: allowed=%s [%s]"
+              % (holder, token, decision.allowed, decision.kind))
+    print()
+    print("The stale holder is refused by token arithmetic, not by")
+    print("timing luck. See examples/lease.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -759,6 +776,17 @@ def _compensations(trace_path, plans_path, outcome, as_json) -> int:
     return 0 if report.ok else 1
 
 
+def _leases(trace_path, write_tools, as_json) -> int:
+    report = check_leases(
+        _load_json(trace_path),
+        write_tools=_split(write_tools) or None)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -1033,6 +1061,18 @@ def main(argv=None) -> int:
     compensations_parser.add_argument("--json", action="store_true",
                                       help="print JSON")
 
+    leases_parser = sub.add_parser(
+        "leases",
+        help="grade a trace for lease fencing on shared resources",
+    )
+    leases_parser.add_argument("trace", help="path to a trace JSON file")
+    leases_parser.add_argument(
+        "--write-tools",
+        help="comma separated write tools; default is any record "
+        "presenting a resource and a fencing token")
+    leases_parser.add_argument("--json", action="store_true",
+                               help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1069,6 +1109,8 @@ def main(argv=None) -> int:
         if args.command == "compensations":
             return _compensations(args.trace, args.plans,
                                   args.outcome, args.json)
+        if args.command == "leases":
+            return _leases(args.trace, args.write_tools, args.json)
         if args.command == "effects":
             return _effects(
                 args.trace,

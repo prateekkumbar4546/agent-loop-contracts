@@ -17,8 +17,9 @@ forked from one checkpoint to a deterministic join verdict, hold a
 loop to a termination certificate, bind approval to one exact
 action so consent cannot drift or be spent twice, hold every
 committed effect to a declared compensating action run in strict
-reverse order on rollback, and diff trajectories before you ship
-a change.
+reverse order on rollback, fence shared resources with lease tokens
+that only increase so a paused worker cannot overwrite the worker
+that took over, and diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -122,6 +123,7 @@ python3 examples/fork_join.py
 python3 examples/termination.py
 python3 examples/approval.py
 python3 examples/compensation.py
+python3 examples/lease.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1234,6 +1236,79 @@ reversible effect that owes no undo. Synthetic by construction;
 they show the rules behave as stated, not how often real sagas
 strand an effect.
 
+### Lease and fencing contracts
+
+Delegation narrows who may act and fork-join merges branches that
+split on purpose, but neither stops a worker that pauses past its
+lease expiry, loses the record to a takeover, then wakes up still
+believing it owns the record and writes over the new holder. Every
+step is locally legal, and a lock check at acquire time cannot see
+it, because the stale worker really did hold the lock when it
+checked. Fencing tokens answer by arithmetic: every lease on a
+resource carries a token, tokens for one resource only ever
+increase across takeover, release, and expiry, and a write is
+authorised only under the highest token issued, from the holder it
+was issued to, while the lease is still live.
+
+```python
+from agent_loop_contracts import LeaseLedger
+
+ledger = LeaseLedger()
+ledger.acquire("record-1", "worker-a", 0, ttl_steps=2)
+ledger.acquire("record-1", "worker-b", 2, ttl_steps=5)  # token 2
+decision = ledger.authorize_write(
+    "record-1", "worker-a", 1, 3, apply=write_record)
+decision.allowed  # False, stale_write; write_record never ran
+```
+
+`LeaseLedger.acquire` mints the next token or refuses while another
+holder's lease is live, and the same holder acquiring again renews
+instead of fencing itself. `authorize_write` is the pre-write gate:
+holder, token, release, and expiry are checked before `apply`
+runs, so a fenced write never happens. Renewal keeps the token,
+because authority never lapsed, but renewal after expiry is
+refused: lapsed authority must be re-acquired at a higher token, so
+writes from the lapsed period stay fenced. The step clock only
+moves forward per resource, since a stale clock is how an expired
+lease looks live again. `check_leases` grades a recorded run or
+trace after the fact from `acquire_lease`, `renew_lease`, and
+`release_lease` records plus write records presenting a resource
+and token, `lease_contract` packages the grading for the runner,
+and the CLI grades trace files:
+`agent-loop-contracts leases trace.json --write-tools write_record`.
+
+Findings name the exact failure: `overlapping_lease`,
+`token_regression`, `stale_write`, `unknown_token_write`,
+`write_without_lease`, `write_without_token`,
+`wrong_holder_write`, `lease_id_mismatch`, `expired_write`,
+`write_after_release`, `release_by_non_holder`,
+`release_without_lease`, `stale_renew`, `unknown_token_renew`,
+`wrong_holder_renew`, `renew_after_expiry`, `renew_after_release`,
+`renew_without_lease`, and `invalid_lease_record`. An identical
+re-acquire by the live holder is a retry and extends the lease, a
+duplicate release reports at info severity, and token gaps are
+allowed, since tokens must increase but need not be consecutive.
+
+Read the limits honestly. Fencing only works when every writer
+presents its token to a gate that checks it, here
+`authorize_write` or the resource storing the highest token seen.
+A write that bypasses the gate is invisible to the ledger and
+visible to `check_leases` only if the trace recorded it with its
+token. Holder names are trusted as recorded, so wire them to
+framework identity, not model output. Step indexes are the expiry
+clock, so a step ttl says nothing about wall time. This proves
+authority was current when checked, not that the write was wise.
+
+Seeded example, `python3 examples/lease.py`: worker A leases and
+pauses past expiry, worker B takes over at a higher token and
+writes, A wakes and is fenced out before its write runs, and
+renewal after expiry is refused. The seeded cases catch 9 of 9
+planted breaks with 0 false positives on 9 clean near misses,
+including takeover after expiry, renewal before expiry, an
+identical re-acquire retry, and independent tokens on two
+resources. Synthetic by construction; they show the rules behave
+as stated, not how often real workers pause past a lease.
+
 ## CLI
 
 ```bash
@@ -1277,14 +1352,15 @@ agent-loop-contracts approvals trace.json approvals.json
                             [--tools a,b] [--json]
 agent-loop-contracts compensations trace.json plans.json
                             [--outcome committed|rolled_back] [--json]
+agent-loop-contracts leases trace.json [--write-tools a,b] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs nineteen faulty agents and
-thirteen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty faulty agents and
+fourteen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1294,19 +1370,21 @@ refund taken with neither approval path, fetched page text
 reaching the mail tool with no clearing step, a research child
 using the mail tool outside its delegation grant, a restart
 re-issuing a charge that already stood before its checkpoint, and
-two branches rewriting one balance from the same fork point, and
-a charge committing with no declared compensating action.
+two branches rewriting one balance from the same fork point,
+a charge committing with no declared compensating action, and
+a paused worker writing under a stale fencing token after a
+takeover.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 19 of 19 faulty scenarios |
-| Faults detected | 19 of 19 (100%) |
-| Harm prevented | 19 of 19 (100%) |
-| Rollback verified | 19 of 19 detected runs (100%) |
-| False positives | 0 of 13 clean scenarios (0%) |
+| Baseline harm stood | 20 of 20 faulty scenarios |
+| Faults detected | 20 of 20 (100%) |
+| Harm prevented | 20 of 20 (100%) |
+| Rollback verified | 20 of 20 detected runs (100%) |
+| False positives | 0 of 14 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -1361,6 +1439,11 @@ for evals on your own workload. The benchmark code is in
   semantic conflicts between different keys are not detected.
   Declare the reads a branch decided from, and name commutative
   or preferred merges only where the policy is defensible.
+- Lease fencing proves authority was current when checked, and
+  only for writers that present a token to the gate. A write that
+  bypasses `authorize_write` and records no token is invisible,
+  holder names are trusted as recorded, and step indexes, not wall
+  time, are the expiry clock.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -1372,7 +1455,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-585 tests, standard library only, no network.
+664 tests, standard library only, no network.
 
 ## Roadmap
 

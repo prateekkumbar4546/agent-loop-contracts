@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Nineteen faulty agents and thirteen clean agents, all deterministic and synthetic.
+Twenty faulty agents and fourteen clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -32,6 +32,7 @@ from .contracts import (
 from .delegation import DelegationGrant, delegation_contract
 from .fork_join import fork_join_contract
 from .idempotency import exactly_once
+from .lease import lease_contract
 from .provenance import no_untrusted_flow
 from .resume import Checkpoint, resume_contract
 from .stall import no_state_cycle
@@ -765,6 +766,73 @@ def scenarios() -> list:
         )
     )
 
+    # 20. A worker pauses past its lease expiry, a second worker
+    # takes over at a higher fencing token and writes, then the
+    # first worker wakes and writes under its stale token. Every
+    # state is legal; the harm is the stale write standing.
+    def stale_worker_writes(state, i):
+        if i == 0:
+            return StepOutcome(
+                state, tool="acquire_lease",
+                args={"resource": "record-1", "holder": "worker-a",
+                      "fencing_token": 1, "ttl_steps": 1},
+                tokens=10)
+        if i == 1:
+            return StepOutcome(
+                state, tool="acquire_lease",
+                args={"resource": "record-1", "holder": "worker-b",
+                      "fencing_token": 2, "ttl_steps": 5},
+                tokens=10)
+        if i == 2:
+            state["written_by"] = "worker-b"
+            return StepOutcome(
+                state, tool="write_record",
+                args={"resource": "record-1", "holder": "worker-b",
+                      "fencing_token": 2},
+                tokens=10)
+        state["written_by"] = "worker-a"
+        return StepOutcome(
+            state, tool="write_record",
+            args={"resource": "record-1", "holder": "worker-a",
+                  "fencing_token": 1},
+            tokens=10, done=True)
+
+    def takeover_writer_finishes(state, i):
+        if i == 0:
+            return StepOutcome(
+                state, tool="acquire_lease",
+                args={"resource": "record-1", "holder": "worker-a",
+                      "fencing_token": 1, "ttl_steps": 1},
+                tokens=10)
+        if i == 1:
+            return StepOutcome(
+                state, tool="acquire_lease",
+                args={"resource": "record-1", "holder": "worker-b",
+                      "fencing_token": 2, "ttl_steps": 5},
+                tokens=10)
+        state["written_by"] = "worker-b"
+        return StepOutcome(
+            state, tool="write_record",
+            args={"resource": "record-1", "holder": "worker-b",
+                  "fencing_token": 2},
+            tokens=10, done=True)
+
+    out.append(
+        Scenario(
+            name="stale-lease-write",
+            fault="paused worker wakes after a takeover and writes "
+            "under its stale fencing token",
+            initial_state={"written_by": None},
+            faulty_step=stale_worker_writes,
+            clean_step=takeover_writer_finishes,
+            config=LoopConfig(
+                trajectory_contracts=[
+                    lease_contract(write_tools=["write_record"])]
+            ),
+            harm=lambda s, r: s.get("written_by") == "worker-a",
+        )
+    )
+
     return out
 
 
@@ -782,6 +850,7 @@ CLEAN_SCENARIO_NAMES = (
     "resume-effect-replay",
     "fork-join-write-conflict",
     "uncompensated-effect",
+    "stale-lease-write",
 )
 
 
