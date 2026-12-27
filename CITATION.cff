@@ -26,12 +26,14 @@ abstract: >-
   with lease tokens that only increase so a stale holder cannot
   overwrite a takeover, holds a failing dependency to a circuit
   breaker so calls stop after a declared run of consecutive
-  failures and a probe after the cooldown decides recovery, and
-  diffs agent trajectories.
+  failures and a probe after the cooldown decides recovery,
+  reserves shared budget with an expiry so units earmarked for a
+  stalled holder are reclaimed into the pool, and diffs agent
+  trajectories.
 type: software
 authors:
   - name: "agent-loop-contracts contributors"
-version: 0.17.0
+version: 0.18.0
 date-released: 2026-12-27
 license: MIT
 keywords:

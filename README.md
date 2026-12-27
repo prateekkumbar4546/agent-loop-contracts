@@ -21,8 +21,10 @@ reverse order on rollback, fence shared resources with lease tokens
 that only increase so a paused worker cannot overwrite the worker
 that took over, hold a failing dependency to a circuit breaker so
 calls stop after a declared run of consecutive failures and a probe
-after the cooldown decides recovery, and diff trajectories before
-you ship a change.
+after the cooldown decides recovery, reserve shared budget with an
+expiry so units earmarked for a stalled holder are reclaimed into
+the pool instead of stranding siblings, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -128,6 +130,7 @@ python3 examples/approval.py
 python3 examples/compensation.py
 python3 examples/lease.py
 python3 examples/circuit_breaker.py
+python3 examples/reservation.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1388,6 +1391,100 @@ respected, a two-probe close, and independent breakers on two
 dependencies. Synthetic by construction; they show the rules behave
 as stated, not how often real dependencies fail in runs.
 
+### Budget reservation expiry and reclamation
+
+A shared budget envelope has a failure a total cap cannot see. One
+child reserves most of the envelope, stalls, and never spends it.
+Sibling work is refused for budget nobody is using, or the parent
+quietly promises the same units twice. Delegation contracts check
+that sibling reservations fit the parent envelope, but a
+reservation there is never released mid-run, because the child may
+still act. Safe, and it strands budget behind a child that has
+stopped acting. A reservation with a lifetime fixes that:
+
+```python
+from agent_loop_contracts import ReservationLedger
+
+pool = ReservationLedger(1000, max_holder_share=0.8)
+pool.reserve("researcher", 700, 0, ttl_steps=2,
+             reservation_id="r1")
+decision = pool.reserve("writer", 700, 1, ttl_steps=5,
+                        reservation_id="r2")
+decision.allowed   # False, insufficient_capacity, 300 available
+decision = pool.reserve("writer", 700, 2, ttl_steps=5,
+                        reservation_id="r2")
+decision.allowed   # True, expiry reclaimed the stalled 700
+decision = pool.spend("r1", 100, 3, holder="researcher")
+decision.allowed   # False, spend_after_expiry
+```
+
+`ReservationLedger` holds one pool of integer units, tokens by
+default. A reservation earmarks units for one holder, spendable
+from its issue step up to but not including its expiry step.
+Partial spends commit units and leave the remainder reserved; a
+spend past the remainder is refused whole, never partially
+applied. Release returns the remainder at once and is idempotent,
+so cleanup can run twice. When the step clock reaches the expiry
+step, the unspent remainder is reclaimed into the pool
+automatically, and a later spend against the expired reservation
+is refused by name instead of spending units that may already
+belong to a sibling. Committed spend is never reclaimed. Renewal
+extends a live reservation, but renewal after expiry is refused:
+lapsed authority must be reserved again under a new id, so the
+reclaimed period stays reclaimed. Reservation ids are never
+reused, even after expiry or release, so a late spend naming an
+old id cannot land on a new reservation that shares it, while an
+identical re-reserve under a live id is a retry that earmarks
+nothing twice. The step clock only moves forward, so a stale
+clock cannot make an expired reservation look live.
+
+Three optional policy caps guard against one holder starving the
+pool. `max_ttl_steps` bounds any single reservation or renewal,
+`max_lifetime_steps` bounds the whole life from issue so renewals
+cannot hold units forever, and `max_holder_share` bounds the
+fraction of the pool one holder may hold live at once. The pool
+invariant is stated in every decision: committed plus live
+reserved plus available equals capacity. `check_reservations`
+grades a recorded run or trace from `reserve_budget`,
+`spend_reservation`, `release_reservation`, and
+`renew_reservation` records, `reservation_contract` packages the
+grading for the runner, and the CLI grades trace files:
+`agent-loop-contracts reservations trace.json --capacity 1000`.
+Reservations serialise with a fingerprint, so edited contents are
+rejected.
+
+Findings name the exact failure: `over_reservation`,
+`holder_share_exceeded`, `ttl_exceeds_policy`,
+`reservation_id_reuse`, `reservation_id_conflict`,
+`spend_after_expiry`, `spend_after_release`,
+`spend_exceeds_reservation`, `spend_unknown_reservation`,
+`wrong_holder`, `renew_after_expiry`, `renewal_not_extension`,
+`invalid_reservation_record`, and `step_regression`. A duplicate
+release reports at info severity.
+
+Read the limits honestly. Units are integers, so reserve tokens
+or minor currency units, not fractional dollars. Step indexes are
+the expiry clock, so a ttl in steps says nothing about wall time.
+Only reservations and spends through the ledger, or recorded in
+the trace, are governed; a child spending outside the pool is
+invisible here. Holder names are trusted as recorded. Expiry
+reclaims unspent units, never spent ones; undoing committed spend
+is a compensation question. A holder share cap trades utilisation
+for fairness, since a lone holder is still capped while the pool
+sits idle.
+
+Seeded example, `python3 examples/reservation.py`: a researcher
+reserves 700 of 1,000 and stalls, the writer sibling is refused
+while the reservation is live, expiry reclaims the 700 at step 2
+and the sibling reservation stands, and the stalled holder
+spending against its expired reservation is refused. The seeded
+cases catch 10 of 10 planted breaks with 0 false positives on 10
+clean near misses, including expiry reclamation for a sibling, an
+identical retry, a spend on the last valid step, and a share
+exactly at the cap. Synthetic by construction; they show the
+rules behave as stated, not how often real reservations strand a
+pool.
+
 ## CLI
 
 ```bash
@@ -1439,14 +1536,18 @@ agent-loop-contracts breakers trace.json [--tools a,b]
                             [--success-threshold N]
                             [--backoff-factor X]
                             [--max-cooldown-steps N] [--json]
+agent-loop-contracts reservations trace.json --capacity N
+                            [--max-ttl-steps N]
+                            [--max-lifetime-steps N]
+                            [--max-holder-share X] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-one faulty agents and
-fifteen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-two faulty agents and
+sixteen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1459,19 +1560,21 @@ re-issuing a charge that already stood before its checkpoint, and
 two branches rewriting one balance from the same fork point,
 a charge committing with no declared compensating action,
 a paused worker writing under a stale fencing token after a
-takeover, and a loop that keeps calling a dependency after three
-consecutive failures opened its circuit breaker.
+takeover, a loop that keeps calling a dependency after three
+consecutive failures opened its circuit breaker, and a stalled
+holder spending against a budget reservation after its unspent
+units were reclaimed at expiry.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 21 of 21 faulty scenarios |
-| Faults detected | 21 of 21 (100%) |
-| Harm prevented | 21 of 21 (100%) |
-| Rollback verified | 21 of 21 detected runs (100%) |
-| False positives | 0 of 15 clean scenarios (0%) |
+| Baseline harm stood | 22 of 22 faulty scenarios |
+| Faults detected | 22 of 22 (100%) |
+| Harm prevented | 22 of 22 (100%) |
+| Rollback verified | 22 of 22 detected runs (100%) |
+| False positives | 0 of 16 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The

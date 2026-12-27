@@ -34,7 +34,11 @@ holder. Hold a failing dependency to a circuit breaker, so after a
 declared run of consecutive failures calls are refused before they
 run, a probe after the cooldown decides recovery, and a failed
 probe reopens the breaker with a grown cooldown instead of a fixed
-retry drumbeat. Diff trajectories before shipping a change.
+retry drumbeat. Reserve shared budget with an expiry, so units
+earmarked for a stalled holder are reclaimed into the pool at the
+expiry step instead of stranding siblings, and a late spend
+against the expired reservation is refused by name. Diff
+trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -247,6 +251,17 @@ from .termination import (
     seeded_termination_cases,
     termination_contract,
 )
+from .reservation import (
+    Reservation,
+    ReservationDecision,
+    ReservationFinding,
+    ReservationLedger,
+    ReservationReport,
+    check_reservations,
+    evaluate_reservations,
+    reservation_contract,
+    seeded_reservation_cases,
+)
 from .runtime import (
     LoopConfig,
     LoopRunner,
@@ -256,7 +271,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 
 __all__ = [
     "__version__",
@@ -315,6 +330,11 @@ __all__ = [
     "ProvenanceFinding",
     "ProvenanceReport",
     "ResumeContract",
+    "Reservation",
+    "ReservationDecision",
+    "ReservationFinding",
+    "ReservationLedger",
+    "ReservationReport",
     "ResumeFinding",
     "ResumeReport",
     "RunResult",
@@ -354,6 +374,7 @@ __all__ = [
     "check_fork_join",
     "check_leases",
     "check_provenance",
+    "check_reservations",
     "check_resume",
     "check_resume_equivalence",
     "check_trajectory",
@@ -380,6 +401,7 @@ __all__ = [
     "evaluate_leases",
     "evaluate_minimizer",
     "evaluate_provenance",
+    "evaluate_reservations",
     "evaluate_resume",
     "evaluate_stall_detector",
     "exactly_once",
@@ -412,6 +434,7 @@ __all__ = [
     "post",
     "pre",
     "replay_safety",
+    "reservation_contract",
     "requires_keys",
     "responds_within",
     "resume_contract",
@@ -429,6 +452,7 @@ __all__ = [
     "seeded_idempotency_cases",
     "seeded_lease_cases",
     "seeded_provenance_cases",
+    "seeded_reservation_cases",
     "seeded_resume_cases",
     "seeded_stall_cases",
     "suite_coverage",

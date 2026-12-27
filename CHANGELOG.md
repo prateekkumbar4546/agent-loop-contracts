@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.18.0, 2026-12-27
+
+Budget reservation expiry and reclamation: a stalled holder
+cannot strand a shared pool.
+
+- `ReservationLedger(capacity)` holds one pool of integer units.
+  `reserve(holder, amount, step, ttl_steps)` earmarks units
+  spendable from the issue step up to but not including the
+  expiry step, and refuses when the pool cannot cover the amount
+  after expiry reclamation, so the same units cannot be promised
+  twice. Partial `spend` commits units and leaves the remainder
+  reserved; a spend past the remainder is refused whole.
+  `release` returns the remainder at once and is idempotent.
+  When the step clock reaches the expiry step, the unspent
+  remainder is reclaimed into the pool automatically, committed
+  spend is never reclaimed, and a later spend against the
+  expired reservation is refused as `spend_after_expiry`.
+  `renew` extends a live reservation; renewal after expiry or
+  release is refused, so lapsed authority must be reserved again
+  under a new id. Reservation ids are never reused, even after
+  expiry or release, while an identical re-reserve under a live
+  id is a retry that earmarks nothing twice. The step clock only
+  moves forward. Every decision reports available, reserved, and
+  committed, which always sum to capacity.
+- Optional policy caps guard against starvation by one holder:
+  `max_ttl_steps` bounds any single reservation or renewal,
+  `max_lifetime_steps` bounds the whole life from issue so
+  renewals cannot hold units forever, and `max_holder_share`
+  bounds the fraction of the pool one holder may hold live.
+- `check_reservations` grades a recorded run, trace, or record
+  list from `reserve_budget`, `spend_reservation`,
+  `release_reservation`, and `renew_reservation` records, or an
+  `action` argument. Findings name the failure:
+  `over_reservation`, `holder_share_exceeded`,
+  `ttl_exceeds_policy`, `reservation_id_reuse`,
+  `reservation_id_conflict`, `spend_after_expiry`,
+  `spend_after_release`, `spend_exceeds_reservation`,
+  `spend_unknown_reservation`, `wrong_holder`,
+  `renew_after_expiry`, `renewal_not_extension`,
+  `invalid_reservation_record`, and `step_regression`. A
+  duplicate release reports at info severity.
+  `reservation_contract` packages the grading as a trajectory
+  contract. Reservations serialise with `to_dict` and
+  `Reservation.from_dict`, unknown fields rejected, fingerprint
+  verified against contents. CLI gains
+  `reservations trace.json --capacity N` with ttl, lifetime, and
+  holder share options and `--json`, exit code 1 on a violated
+  verdict, and the demo gains a stalled holder segment. The
+  seeded fault benchmark gains a twenty-second scenario, a
+  stalled holder spending against an expired reservation, with a
+  sixteenth clean counterpart.
+- Honest limits stated in the module and README: integer units
+  only, step indexes are the expiry clock, only ledger or
+  recorded actions are governed, holder names are trusted as
+  recorded, expiry never reclaims committed spend, and a holder
+  share cap trades utilisation for fairness.
+- Seeded cases catch 10 planted breaks, 0 false positives on 10
+  clean near misses. Example in `examples/reservation.py`.
+- 27 new tests, 722 total.
+
 ## 0.17.0, 2026-12-27
 
 Circuit breaker contracts: a failing dependency stops getting

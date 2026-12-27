@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-one faulty agents and fifteen clean agents, all deterministic and synthetic.
+Twenty-two faulty agents and sixteen clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -35,6 +35,7 @@ from .idempotency import exactly_once
 from .circuit_breaker import breaker_contract
 from .lease import lease_contract
 from .provenance import no_untrusted_flow
+from .reservation import reservation_contract
 from .resume import Checkpoint, resume_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -870,6 +871,58 @@ def scenarios() -> list:
         )
     )
 
+    # 22. A child reserves most of the pool, stalls past the
+    # reservation expiry, then wakes and spends against the
+    # expired reservation, units that were reclaimed and may
+    # already belong to a sibling.
+    def stalled_holder_spends(state, i):
+        if i == 0:
+            return StepOutcome(
+                state, tool="reserve_budget",
+                args={"holder": "researcher", "amount": 700,
+                      "ttl_steps": 2, "reservation_id": "r1"},
+                tokens=10)
+        if i == 1:
+            return StepOutcome(state, tool="search", tokens=10)
+        state["spent_after_expiry"] = True
+        return StepOutcome(
+            state, tool="spend_reservation",
+            args={"reservation_id": "r1", "amount": 700,
+                  "holder": "researcher"},
+            tokens=10, done=True)
+
+    def holder_spends_in_time(state, i):
+        if i == 0:
+            return StepOutcome(
+                state, tool="reserve_budget",
+                args={"holder": "researcher", "amount": 700,
+                      "ttl_steps": 5, "reservation_id": "r1"},
+                tokens=10)
+        if i == 1:
+            return StepOutcome(state, tool="search", tokens=10)
+        state["spent"] = True
+        return StepOutcome(
+            state, tool="spend_reservation",
+            args={"reservation_id": "r1", "amount": 700,
+                  "holder": "researcher"},
+            tokens=10, done=True)
+
+    out.append(
+        Scenario(
+            name="expired-reservation-spend",
+            fault="stalled holder spends against a reservation "
+            "after its unspent units were reclaimed at expiry",
+            initial_state={"spent_after_expiry": False,
+                           "spent": False},
+            faulty_step=stalled_holder_spends,
+            clean_step=holder_spends_in_time,
+            config=LoopConfig(
+                trajectory_contracts=[reservation_contract(1000)]
+            ),
+            harm=lambda s, r: bool(s.get("spent_after_expiry")),
+        )
+    )
+
     return out
 
 
@@ -889,6 +942,7 @@ CLEAN_SCENARIO_NAMES = (
     "uncompensated-effect",
     "stale-lease-write",
     "retry-storm",
+    "expired-reservation-spend",
 )
 
 

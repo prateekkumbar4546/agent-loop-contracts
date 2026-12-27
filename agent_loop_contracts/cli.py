@@ -17,6 +17,7 @@ Commands:
   compensations grade a trace against declared compensating actions
   leases    grade a trace for lease fencing on shared resources
   breakers  grade a trace against circuit breaker policies
+  reservations grade a trace for budget reservation expiry and reclamation
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -52,6 +53,7 @@ from .idempotency import effect_ledger, exactly_once, replay_safety
 from .circuit_breaker import BreakerPolicy, CircuitBreaker, check_breakers
 from .lease import LeaseLedger, check_leases
 from .provenance import check_provenance, no_untrusted_flow
+from .reservation import ReservationLedger, check_reservations
 from .resume import Checkpoint, check_resume, resume_contract
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 from .stall import detect_stalls, no_state_cycle
@@ -515,6 +517,26 @@ def _demo() -> int:
     print("refused before it ran, and one probe after the cooldown")
     print("closed it. See examples/circuit_breaker.py.")
     print()
+    print("Demo 18: a stalled holder cannot strand the pool")
+    print("-" * 60)
+    pool = ReservationLedger(1000)
+    pool.reserve("researcher", 700, 0, ttl_steps=2,
+                 reservation_id="r1")
+    refused = pool.reserve("writer", 700, 1, ttl_steps=5,
+                           reservation_id="r2")
+    granted = pool.reserve("writer", 700, 2, ttl_steps=5,
+                           reservation_id="r2")
+    late = pool.spend("r1", 100, 3, holder="researcher")
+    print("writer at step 1: allowed=%s [%s]; at step 2, after "
+          "expiry reclaimed %d: allowed=%s"
+          % (refused.allowed, refused.kind, granted.reclaimed,
+             granted.allowed))
+    print("researcher spends against expired r1 at step 3: "
+          "allowed=%s [%s]" % (late.allowed, late.kind))
+    print()
+    print("Unspent units return at expiry instead of stranding "
+          "siblings. See examples/reservation.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -824,6 +846,19 @@ def _breakers(trace_path, args) -> int:
     report = check_breakers(
         _load_json(trace_path), policies=policy,
         tools=_split(args.tools) or None)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _reservations(trace_path, args) -> int:
+    report = check_reservations(
+        _load_json(trace_path), args.capacity,
+        max_ttl_steps=args.max_ttl_steps,
+        max_lifetime_steps=args.max_lifetime_steps,
+        max_holder_share=args.max_holder_share)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
@@ -1151,6 +1186,30 @@ def main(argv=None) -> int:
     breakers_parser.add_argument("--json", action="store_true",
                                  help="print JSON")
 
+    reservations_parser = sub.add_parser(
+        "reservations",
+        help="grade a trace for budget reservation expiry and "
+        "reclamation",
+    )
+    reservations_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    reservations_parser.add_argument(
+        "--capacity", type=int, required=True,
+        help="pool capacity in units, for example tokens")
+    reservations_parser.add_argument(
+        "--max-ttl-steps", type=int,
+        help="cap on any single reservation or renewal ttl")
+    reservations_parser.add_argument(
+        "--max-lifetime-steps", type=int,
+        help="cap on a reservation lifetime from issue, renewals "
+        "included")
+    reservations_parser.add_argument(
+        "--max-holder-share", type=float,
+        help="cap on the fraction of the pool one holder may "
+        "hold live, for example 0.6")
+    reservations_parser.add_argument("--json", action="store_true",
+                                     help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1191,6 +1250,8 @@ def main(argv=None) -> int:
             return _leases(args.trace, args.write_tools, args.json)
         if args.command == "breakers":
             return _breakers(args.trace, args)
+        if args.command == "reservations":
+            return _reservations(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,
