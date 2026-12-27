@@ -34,6 +34,9 @@ abstract: >-
   agent trajectories.
 type: software
 authors:
+  - family-names: Kumbar
+    given-names: Prateek Kumar
+    orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
 version: 0.19.0
 date-released: 2026-12-27
