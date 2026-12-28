@@ -20,6 +20,7 @@ Commands:
   reservations grade a trace for budget reservation expiry and reclamation
   inference  grade a trace against an inference budget for model calls
   prefix-cache grade a trace for KV prefix cache fairness across tenants
+  rollouts   grade a trace for group-relative post-training rollout rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -67,6 +68,7 @@ from .prefix_cache import (
     check_prefix_cache,
 )
 from .reservation import ReservationLedger, check_reservations
+from .rollout import RolloutLedger, RolloutPolicy, check_rollouts
 from .resume import Checkpoint, check_resume, resume_contract
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 from .stall import detect_stalls, no_state_cycle
@@ -601,6 +603,30 @@ def _demo() -> int:
     print("floor, reuse credit, and a starvation bound govern")
     print("the shared cache. See examples/prefix_cache.py.")
     print()
+    print("Demo 21: a stale rollout group cannot pass as fresh")
+    print("-" * 60)
+    trainer = RolloutLedger(RolloutPolicy(
+        group_size=4, max_policy_lag=1,
+        max_kl_per_update=0.02, advantage_clip=1.5,
+        reward_min=0.0, reward_max=1.0))
+    trainer.begin_group("g1", 0, policy_version=0)
+    for offset, reward in enumerate((0, 0, 1, 1)):
+        trainer.record_rollout(
+            "g1", "g1-r%d" % offset, 1 + offset, reward,
+            tokens=100)
+    sealed = trainer.seal_group("g1", 5)
+    print("group g1 sealed: mean=%.2f std=%.2f advantages=%s"
+          % (sealed.mean_reward, sealed.reward_std,
+             sealed.advantages))
+    trainer.advance_policy(3, 6)
+    refused = trainer.apply_update(7, ["g1"], kl=0.01)
+    print("train on g1 at policy version 3: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    print()
+    print("Lag bound, KL cap, exactly-once groups, and the")
+    print("declared advantage order govern the update. See")
+    print("examples/rollout.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -974,6 +1000,33 @@ def _prefix_cache(trace_path, args) -> int:
         max_wait_steps=args.max_wait_steps,
         tokens_per_block=args.tokens_per_block)
     report = check_prefix_cache(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _rollouts(trace_path, args) -> int:
+    policy = RolloutPolicy(
+        group_size=args.group_size,
+        max_policy_lag=args.max_policy_lag,
+        max_kl_per_update=args.max_kl_per_update,
+        advantage_mode=args.advantage_mode,
+        advantage_clip=args.advantage_clip,
+        min_reward_std=args.min_reward_std,
+        allow_zero_variance=args.allow_zero_variance,
+        reward_min=args.reward_min,
+        reward_max=args.reward_max,
+        max_completion_tokens=args.max_completion_tokens,
+        max_rollout_tokens_per_update=(
+            args.max_rollout_tokens_per_update),
+        max_truncated_share=args.max_truncated_share,
+        max_epochs_per_group=args.max_epochs_per_group)
+    report = check_rollouts(
+        _load_json(trace_path), policy,
+        current_policy_version=args.current_policy_version)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -1411,6 +1464,64 @@ def main(argv=None) -> int:
     cache_parser.add_argument("--json", action="store_true",
                               help="print JSON")
 
+    rollout_parser = sub.add_parser(
+        "rollouts",
+        help="grade a trace for group-relative post-training "
+        "rollout rules",
+    )
+    rollout_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    rollout_parser.add_argument(
+        "--group-size", type=int, required=True,
+        help="exact completions per prompt group")
+    for flag, help_text in (
+            ("--max-policy-lag",
+             "oldest behaviour policy a trained group may "
+             "come from, in versions behind current"),
+            ("--max-completion-tokens",
+             "cap on tokens in one completion"),
+            ("--max-rollout-tokens-per-update",
+             "cap on rollout tokens one update trains on"),
+            ("--max-epochs-per-group",
+             "epochs one group may be trained for "
+             "(default 1)"),
+            ("--current-policy-version",
+             "policy version the trace starts at "
+             "(default 0)")):
+        rollout_parser.add_argument(flag, type=int,
+                                    help=help_text)
+    for flag, help_text in (
+            ("--max-kl-per-update",
+             "cap on reported KL drift for one update; "
+             "setting it makes the figure mandatory"),
+            ("--advantage-clip",
+             "clip applied to advantages last, after "
+             "centring and normalising"),
+            ("--min-reward-std",
+             "reward std at or below this marks a group "
+             "degenerate (default 0)"),
+            ("--reward-min", "lowest legitimate reward"),
+            ("--reward-max", "highest legitimate reward"),
+            ("--max-truncated-share",
+             "share of truncated completions one update may "
+             "contain, for example 0.25 (default 0)")):
+        rollout_parser.add_argument(flag, type=float,
+                                    help=help_text)
+    rollout_parser.add_argument(
+        "--advantage-mode",
+        choices=("mean_std", "mean_centered"),
+        default="mean_std",
+        help="how advantages are computed before clipping")
+    rollout_parser.add_argument(
+        "--allow-zero-variance", action="store_true",
+        help="allow training on degenerate groups")
+    rollout_parser.set_defaults(max_epochs_per_group=1,
+                                current_policy_version=0,
+                                min_reward_std=0.0,
+                                max_truncated_share=0.0)
+    rollout_parser.add_argument("--json", action="store_true",
+                                help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1457,6 +1568,8 @@ def main(argv=None) -> int:
             return _inference(args.trace, args)
         if args.command == "prefix-cache":
             return _prefix_cache(args.trace, args)
+        if args.command == "rollouts":
+            return _rollouts(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

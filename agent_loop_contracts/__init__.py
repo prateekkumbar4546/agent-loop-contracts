@@ -46,8 +46,12 @@ bad step in its cumulative context. Hold a shared KV prefix
 cache to fairness contracts, so per-tenant quotas, pinned and
 in-flight eviction protection, a guaranteed residency floor,
 reuse credit accounting, and a starvation bound stop one
-tenant from taxing every other tenant. Diff trajectories
-before shipping a change.
+tenant from taxing every other tenant. Hold group-relative
+post-training to rollout contracts, so a stale behaviour
+policy, an unreported KL drift, a degenerate group, or a
+replayed group cannot pass as a fresh update, and claimed
+advantages must match the declared centre, normalise, clip
+order. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -286,6 +290,19 @@ from .prefix_cache import (
     prefix_cache_contract,
     seeded_prefix_cache_cases,
 )
+from .rollout import (
+    Rollout,
+    RolloutDecision,
+    RolloutFinding,
+    RolloutGroup,
+    RolloutLedger,
+    RolloutPolicy,
+    RolloutReport,
+    check_rollouts,
+    evaluate_rollouts,
+    rollout_contract,
+    seeded_rollout_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -306,7 +323,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.20.0"
+__version__ = "0.21.0"
 
 __all__ = [
     "__version__",
@@ -366,6 +383,13 @@ __all__ = [
     "PrefixCacheLedger",
     "PrefixCachePolicy",
     "PrefixCacheReport",
+    "Rollout",
+    "RolloutDecision",
+    "RolloutFinding",
+    "RolloutGroup",
+    "RolloutLedger",
+    "RolloutPolicy",
+    "RolloutReport",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
@@ -429,6 +453,10 @@ __all__ = [
     "evaluate_prefix_cache",
     "prefix_cache_contract",
     "seeded_prefix_cache_cases",
+    "check_rollouts",
+    "evaluate_rollouts",
+    "rollout_contract",
+    "seeded_rollout_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",

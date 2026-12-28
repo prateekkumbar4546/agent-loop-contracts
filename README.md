@@ -1720,6 +1720,91 @@ pinned cap met exactly. Synthetic by construction; they show
 the rules behave as stated, not how often real caches are
 unfair.
 
+### Rollout contracts for group-relative post-training
+
+Group-relative post-training trains on groups of sampled
+completions for one prompt: the group mean is the baseline,
+the spread sets the scale, and each completion is pushed up
+or down by its advantage. The failure modes are quiet. A
+group sampled from a policy several versions old is trained
+as if it were fresh. A group where every reward is identical
+carries no signal and still consumes an update. Advantages
+get clipped before they are normalised instead of after, so
+the bound the run claims is not the bound it applies. The
+same group is replayed into a second update and counted
+twice, a truncated completion is scored as if it had
+finished, and the KL drift of an update goes unreported.
+
+```python
+from agent_loop_contracts import RolloutLedger, RolloutPolicy
+
+policy = RolloutPolicy(
+    group_size=4, max_policy_lag=1,
+    max_kl_per_update=0.02, advantage_clip=1.5,
+    reward_min=0.0, reward_max=1.0,
+    max_truncated_share=0.25)
+trainer = RolloutLedger(policy)
+trainer.begin_group("g1", 0, policy_version=0)
+for offset, reward in enumerate((0, 0, 1, 1)):
+    trainer.record_rollout(
+        "g1", "g1-r%d" % offset, 1 + offset, reward, tokens=100)
+sealed = trainer.seal_group("g1", 5)
+sealed.advantages   # -1, -1, 1, 1 against the group baseline
+trainer.advance_policy(3, 6)
+decision = trainer.apply_update(7, ["g1"], kl=0.01)
+decision.allowed    # False, stale_policy_group
+```
+
+`RolloutPolicy` declares the exact group size, the oldest
+behaviour policy a trained group may come from, the KL cap
+one update may not pass (setting it makes the KL figure
+mandatory), how advantages are computed, the reward range a
+grader may legitimately return, completion and per-update
+rollout token caps, the share of truncated completions an
+update may contain, and how many epochs one group may be
+trained for. `begin_group` opens a group under one behaviour
+policy version, `record_rollout` adds completions (one policy
+version per group, each rollout id exactly once),
+`seal_group` freezes a full group and computes its baseline,
+and `apply_update` trains on sealed groups only after
+checking policy lag, KL, degenerate groups, truncation
+share, token budget, epoch count, and any claimed advantages
+against a recomputation in the declared order: centre on the
+group mean, divide by the population standard deviation when
+the mode says so, clip last. A refused update trains on
+nothing, not on the groups that happened to pass.
+`check_rollouts` grades a recorded run from
+`begin_rollout_group`, `record_rollout`,
+`seal_rollout_group`, `apply_policy_update`, and
+`advance_policy_version` records, `rollout_contract` packages
+the grading as a trajectory contract, and the CLI gains
+`rollouts trace.json --group-size N` with lag, KL, clip,
+reward bound, token, truncation, and epoch options.
+
+Honest limits. Rewards, token counts, truncation flags,
+policy versions, and the KL figure are trusted as recorded;
+this checks the arithmetic and the bookkeeping around them,
+not whether the grader rewarded the right thing or the KL
+estimate matches the true divergence. The standard deviation
+is the population form over the group, so a trainer using the
+sample form will see its claimed advantages refused, which is
+the point of declaring the order, but the declaration has to
+match the trainer. A lag bound counts policy versions, not
+wall time or gradient steps inside a version, and it cannot
+make a stale group fresh, only refuse to train on it. Nothing
+here judges whether the reward itself is hackable; a bounded,
+exactly-once, fresh group can still teach the wrong lesson.
+
+Seeded example, `python3 examples/rollout.py`: a fresh group
+trains, a group left three versions behind is refused, and a
+flat group with identical rewards is sealed with zero
+advantages and refused as a training input. The seeded cases
+catch 18 of 18 planted breaks with 0 false positives on 10
+clean near misses, including a lag met exactly, a KL figure
+at the cap, and advantages clipped exactly at the bound.
+Synthetic by construction; they show the rules behave as
+stated, not how often real training runs break them.
+
 ## CLI
 
 ```bash
@@ -1797,14 +1882,25 @@ agent-loop-contracts prefix-cache trace.json --capacity-blocks N
                             [--max-pinned-share X]
                             [--max-wait-steps N]
                             [--tokens-per-block N] [--json]
+agent-loop-contracts rollouts trace.json --group-size N
+                            [--max-policy-lag N]
+                            [--max-kl-per-update X]
+                            [--advantage-mode mean_std|mean_centered]
+                            [--advantage-clip X]
+                            [--reward-min X] [--reward-max X]
+                            [--max-completion-tokens N]
+                            [--max-rollout-tokens-per-update N]
+                            [--max-truncated-share X]
+                            [--max-epochs-per-group N]
+                            [--allow-zero-variance] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-four faulty agents and
-eighteen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-five faulty agents and
+nineteen clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1822,19 +1918,21 @@ consecutive failures opened its circuit breaker, and a stalled
 holder spending against a budget reservation after its unspent
 units were reclaimed at expiry, a loop resending a long
 prompt with no prefix cache reuse, past its prefill and KV caps,
-and a tenant flooding a shared prefix cache and evicting
-another tenant's pinned prefix.
+a tenant flooding a shared prefix cache and evicting
+another tenant's pinned prefix, and a post-training loop
+training on a rollout group sampled three policy versions
+ago, past its lag bound.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 24 of 24 faulty scenarios |
-| Faults detected | 24 of 24 (100%) |
-| Harm prevented | 24 of 24 (100%) |
-| Rollback verified | 24 of 24 detected runs (100%) |
-| False positives | 0 of 18 clean scenarios (0%) |
+| Baseline harm stood | 25 of 25 faulty scenarios |
+| Faults detected | 25 of 25 (100%) |
+| Harm prevented | 25 of 25 (100%) |
+| Rollback verified | 25 of 25 detected runs (100%) |
+| False positives | 0 of 19 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -1910,6 +2008,12 @@ for evals on your own workload. The benchmark code is in
   is accounting rather than payment or measured latency saved,
   and fair eviction is max-min over declared floors, not
   optimal hit rate.
+- Rollout contracts grade recorded rewards, token counts,
+  truncation flags, policy versions, and KL figures. The
+  advantage recomputation uses the population standard
+  deviation and the declared centre, normalise, clip order,
+  a lag bound counts versions rather than time, and nothing
+  here judges whether the reward itself is hackable.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -1921,7 +2025,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-794 tests, standard library only, no network.
+832 tests, standard library only, no network.
 
 ## Roadmap
 

@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-four faulty agents and eighteen clean agents, all deterministic and synthetic.
+Twenty-five faulty agents and nineteen clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -38,6 +38,7 @@ from .lease import lease_contract
 from .provenance import no_untrusted_flow
 from .prefix_cache import PrefixCachePolicy, prefix_cache_contract
 from .reservation import reservation_contract
+from .rollout import RolloutPolicy, rollout_contract
 from .resume import Checkpoint, resume_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -1032,6 +1033,61 @@ def scenarios() -> list:
         )
     )
 
+    # 25. A post-training loop trains on a rollout group sampled
+    # three policy versions ago, as if it were fresh. The rewards
+    # look fine; the behaviour policy is the harm.
+    rollout_policy = RolloutPolicy(
+        group_size=4, max_policy_lag=1,
+        max_kl_per_update=0.02, advantage_clip=1.5,
+        reward_min=0.0, reward_max=1.0)
+
+    def stale_group_steps(advance_to):
+        def step(state, i):
+            if i == 0:
+                return StepOutcome(
+                    state, tool="begin_rollout_group",
+                    args={"group_id": "g1", "policy_version": 0},
+                    tokens=10)
+            if 1 <= i <= 4:
+                return StepOutcome(
+                    state, tool="record_rollout",
+                    args={"group_id": "g1",
+                          "rollout_id": "g1-r%d" % (i - 1),
+                          "reward": 1 if i > 2 else 0,
+                          "tokens": 100},
+                    tokens=10)
+            if i == 5:
+                return StepOutcome(
+                    state, tool="seal_rollout_group",
+                    args={"group_id": "g1"}, tokens=10)
+            if i == 6:
+                return StepOutcome(
+                    state, tool="advance_policy_version",
+                    args={"policy_version": advance_to},
+                    tokens=10)
+            state["trained"] = True
+            return StepOutcome(
+                state, tool="apply_policy_update",
+                args={"group_ids": ["g1"], "kl": 0.01},
+                tokens=10, done=True)
+        return step
+
+    out.append(
+        Scenario(
+            name="stale-rollout-group",
+            fault="post-training loop trains on a group sampled "
+            "three policy versions ago, past its lag bound",
+            initial_state={"trained": False},
+            faulty_step=stale_group_steps(3),
+            clean_step=stale_group_steps(1),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    rollout_contract(rollout_policy)]
+            ),
+            harm=lambda s, r: bool(s.get("trained")),
+        )
+    )
+
     return out
 
 
@@ -1054,6 +1110,7 @@ CLEAN_SCENARIO_NAMES = (
     "expired-reservation-spend",
     "uncached-long-prompt",
     "pinned-prefix-eviction",
+    "stale-rollout-group",
 )
 
 

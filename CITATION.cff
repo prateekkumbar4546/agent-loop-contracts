@@ -34,14 +34,19 @@ abstract: >-
   shared KV prefix cache to fairness contracts with per-tenant
   quotas, pinned and in-flight eviction protection, a
   guaranteed residency floor, reuse credit accounting, and a
-  starvation bound, and diffs agent trajectories.
+  starvation bound, holds group-relative post-training to
+  rollout contracts with a stale-policy lag bound, a
+  per-update KL cap, exactly-once group training, degenerate
+  group and truncated completion rules, and claimed
+  advantages checked against the declared centre, normalise,
+  clip order, and diffs agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.20.0
+version: 0.21.0
 date-released: 2026-12-27
 license: MIT
 keywords:

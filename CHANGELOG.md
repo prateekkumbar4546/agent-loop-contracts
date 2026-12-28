@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.21.0, 2026-12-27
+
+Rollout contracts for group-relative post-training: a stale
+group, an unreported KL drift, or a replayed group cannot
+pass as a fresh update.
+
+- `RolloutPolicy` declares the training shape: the exact
+  group size, the oldest behaviour policy a trained group may
+  come from (`max_policy_lag`, in versions behind current),
+  the KL cap one update may not pass (`max_kl_per_update`,
+  which also makes the figure mandatory), how advantages are
+  computed (`mean_std` or `mean_centered`), the clip applied
+  last, the reward range a grader may legitimately return,
+  completion and per-update rollout token caps, the share of
+  truncated completions an update may contain, and how many
+  epochs one group may be trained for. Policies serialise
+  with `to_dict` and `from_dict`, unknown fields rejected,
+  fingerprint verified against contents.
+- `RolloutLedger` is the live gate. `begin_group` opens a
+  group under one behaviour policy version and refuses a
+  version from the future, `record_rollout` enforces one
+  policy version per group, each rollout id exactly once,
+  reward bounds, and the completion cap, and `seal_group`
+  freezes a full group and computes its baseline: mean
+  reward, population standard deviation, and advantages in
+  the declared order, centre, normalise, clip last. A
+  degenerate group at or below `min_reward_std` has zero
+  advantages, never advantages manufactured by dividing
+  rounding noise by a floored standard deviation.
+  `apply_update` trains on sealed groups only after checking
+  policy lag, KL, degenerate groups, truncation share, token
+  budget, epoch count, and any claimed advantages against
+  the recomputation, so a claim clipped before normalising is
+  refused by name; a refused update trains on nothing, not
+  on the groups that happened to pass. `advance_policy`
+  moves the current version forward and never back, and an
+  update cannot claim to produce a version that already
+  exists. The step clock only moves forward.
+- `check_rollouts` grades a recorded run, trace, or record
+  list from `begin_rollout_group`, `record_rollout`,
+  `seal_rollout_group`, `apply_policy_update`, and
+  `advance_policy_version` records, or an `action` field in
+  `args`, nested under `args["rollout"]` or flat. Findings
+  name the failure: `stale_policy_group`,
+  `kl_cap_exceeded`, `kl_not_reported`, `duplicate_rollout`,
+  `group_replayed`, `incomplete_group`, `group_not_sealed`,
+  `advantage_mismatch`, `advantage_claim_incomplete`,
+  `unknown_rollout_advantage`,
+  `zero_variance_group_trained`, `reward_out_of_bounds`,
+  `truncated_share_exceeded`, `mixed_policy_group`,
+  `completion_too_long`, `rollout_token_budget_exceeded`,
+  `duplicate_group_in_update`, `group_size_exceeded`,
+  `rollout_after_seal`, `group_conflict`,
+  `future_policy_group`, `policy_version_regression`,
+  `empty_update`, `unknown_group`,
+  `invalid_rollout_record`, and `step_regression`.
+  `rollout_contract` packages the grading as a trajectory
+  contract, the CLI gains `rollouts trace.json
+  --group-size N` with lag, KL, clip, reward bound, token,
+  truncation, and epoch options and `--json`, exit code 1 on
+  a violated verdict, and the demo gains a stale rollout
+  group segment. The seeded fault benchmark gains a
+  twenty-fifth scenario, a post-training loop training on a
+  group sampled three policy versions ago, with a nineteenth
+  clean counterpart.
+- Honest limits stated in the module and README: rewards,
+  token counts, truncation flags, policy versions, and the
+  KL figure are trusted as recorded, so this checks the
+  arithmetic and bookkeeping, not whether the grader
+  rewarded the right thing or the KL estimate matches the
+  true divergence; the standard deviation is the population
+  form, so the declaration has to match the trainer; a lag
+  bound counts versions, not time, and cannot make a stale
+  group fresh; nothing here judges whether the reward itself
+  is hackable.
+- Seeded cases catch 18 planted breaks, 0 false positives on
+  10 clean near misses. Example in `examples/rollout.py`.
+- 38 new tests, 832 total.
+
 ## 0.20.0, 2026-12-27
 
 KV prefix cache fairness contracts: one tenant cannot tax
