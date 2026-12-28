@@ -194,25 +194,25 @@ class TestBenchmark(unittest.TestCase):
         cls.report = run_benchmark()
 
     def test_all_faults_detected(self):
-        self.assertEqual(self.report["faulty_scenarios"], 27)
-        self.assertEqual(self.report["detected"], 27)
+        self.assertEqual(self.report["faulty_scenarios"], 28)
+        self.assertEqual(self.report["detected"], 28)
         self.assertEqual(self.report["detection_rate"], 1.0)
 
     def test_baseline_harm_and_prevention(self):
-        self.assertEqual(self.report["baseline_harm"], 27)
-        self.assertEqual(self.report["harm_prevented"], 27)
+        self.assertEqual(self.report["baseline_harm"], 28)
+        self.assertEqual(self.report["harm_prevented"], 28)
 
     def test_rollback_always_verified(self):
         self.assertEqual(self.report["rollback_verified_rate"], 1.0)
 
     def test_no_false_positives(self):
-        self.assertEqual(self.report["clean_scenarios"], 21)
+        self.assertEqual(self.report["clean_scenarios"], 22)
         self.assertEqual(self.report["false_positives"], 0)
 
     def test_report_labels_synthetic(self):
         text = format_benchmark(self.report)
         self.assertIn("Synthetic seeded faults only", text)
-        self.assertIn("27 of 27", text)
+        self.assertIn("28 of 28", text)
 
     def test_benchmark_is_deterministic(self):
         again = run_benchmark()

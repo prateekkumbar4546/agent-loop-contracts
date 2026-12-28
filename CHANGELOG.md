@@ -1,5 +1,105 @@
 # Changelog
 
+## 0.24.0, 2026-12-28
+
+Reward model score drift contracts for post-training:
+frozen anchor completions re-scored every window expose a
+moving scorer, and a proxy gain the held-out reference
+does not corroborate cannot seal as progress.
+
+- `RewardDriftPolicy` declares the drift shape. The anchor
+  mean drift bound is required, because a drift bound is
+  meaningless without the scale it was chosen for, and the
+  per-anchor bound defaults to three times it, so offsetting
+  drifts cannot cancel in the mean. Opt-in bounds cover
+  anchor preference order flips over pairs whose baseline
+  gap clears `min_anchor_gap`, the Goodhart gap (proxy gain
+  over reference gain on held-out samples, against the
+  first sealed window of the epoch), reference drop,
+  per-window proxy gain jump, mean completion length growth
+  against the baseline window, saturation share at the top
+  of a declared scale, and a policy score variance floor.
+  Bounds that would be vacuous without their inputs are
+  refused at construction: a Goodhart or reference bound
+  needs held-out samples required, and a saturation bound
+  needs the scale top declared. Policies serialise with
+  `to_dict` and `from_dict`, unknown fields rejected,
+  fingerprint verified against contents.
+- `RewardDriftLedger` is the live gate. `register_anchor`
+  freezes the anchor set before the first window and
+  refuses late anchors, duplicates, and mixed reward model
+  versions. `begin_window` opens scoring windows in
+  increasing order, `record_score` records one anchor,
+  policy, or held-out score, refusing duplicates, unknown
+  anchors, anchors scored as policy samples, held-out
+  samples with no reference score, scores outside the
+  declared scale, and scores from a different reward model
+  version than the calibration. `seal_window` freezes the
+  window only after every anchor was re-scored, sample
+  minimums are met, anchor drift and order flips sit inside
+  the declared bounds, and claimed statistics match the
+  recorded scores exactly. A deliberate scorer change goes
+  through `rebaseline_anchors`, which re-scores the whole
+  anchor set, starts a new baseline epoch, and makes gains
+  across the change incomparable instead of silently
+  comparable. Windows seal in the order they began, a
+  sealed window cannot be replayed, a refused seal mutates
+  nothing, and the step clock only moves forward.
+- `check_reward_drift` grades a recorded run, trace, or
+  record list from `register_reward_anchor`,
+  `begin_reward_window`, `record_reward_score`,
+  `seal_reward_window`, and `rebaseline_reward_anchors`
+  records, or an `action` field in `args`, nested under
+  `args["reward_drift"]` or flat. Findings name the failure:
+  `anchor_missing`, `anchor_mean_drift_exceeded`,
+  `anchor_item_drift_exceeded`,
+  `anchor_order_flip_exceeded`, `goodhart_gap_exceeded`,
+  `reference_drop_exceeded`, `proxy_gain_jump_exceeded`,
+  `length_growth_exceeded`, `length_missing`,
+  `score_saturation_exceeded`,
+  `policy_score_variance_collapsed`, `score_out_of_bounds`,
+  `reward_model_version_mismatch`, `anchor_set_frozen`,
+  `duplicate_anchor`, `unknown_anchor`,
+  `anchor_scored_as_sample`, `duplicate_sample`,
+  `reference_score_missing`, `too_few_anchors`,
+  `too_few_policy_samples`, `too_few_heldout_samples`,
+  `policy_mean_miscount`, `anchor_drift_miscount`,
+  `goodhart_gap_miscount`, `sample_count_miscount`,
+  `rebaseline_incomplete`, `rebaseline_window_open`,
+  `window_replay`, `window_out_of_order`,
+  `seal_out_of_order`, `score_after_seal`, `unknown_window`,
+  `invalid_reward_drift_record`, and `step_regression`.
+  `reward_drift_contract` packages the grading as a
+  trajectory contract, the CLI gains
+  `reward-drift trace.json --max-anchor-mean-drift X` with
+  drift, Goodhart, length, and saturation options and
+  `--json`, exit code 1 on a violated verdict, and the demo
+  gains a proxy gain the reference does not corroborate
+  segment. The seeded fault benchmark gains a twenty-eighth
+  scenario, a post-training loop training on a proxy gain
+  the held-out reference never confirmed, with a
+  twenty-second clean counterpart.
+- Honest limits stated in the module and README: scores,
+  token counts, sample kinds, and reward model versions
+  are trusted as recorded, so this checks the arithmetic,
+  not whether a reference is really held out or the anchor
+  set covers the behaviours that matter; a scorer can drift
+  on inputs the anchors do not resemble; the Goodhart gap
+  compares mean gains against the first sealed window of an
+  epoch, so a hacked baseline or a collapse on a few
+  held-out samples can hide inside the mean; and what the
+  policy does not declare is not judged, so an undeclared
+  Goodhart bound lets a flat-reference gain seal with the
+  gap still reported.
+- Seeded example in `examples/reward_drift.py`: a baseline
+  window seals, a proxy gain with a flat reference is
+  refused with the gap measured, and anchors drifting
+  together refuse the seal as scorer movement. The seeded
+  cases catch 26 of 26 planted breaks with 0 false
+  positives on 12 clean near misses, via
+  `seeded_reward_drift_cases` and `evaluate_reward_drift`.
+- 44 new tests, 936 total.
+
 ## 0.23.0, 2026-12-28
 
 Data-parallel gradient synchronisation contracts for

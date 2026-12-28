@@ -37,8 +37,12 @@ checked instead of assumed, hold data-parallel training to
 gradient synchronisation contracts so a partial all-reduce,
 a stale gradient, an uneven shard silently reweighted by
 its own average, or replicas that diverge after the sync
-are named instead of averaged in, and diff trajectories
-before you ship a change.
+are named instead of averaged in, hold post-training to
+reward drift contracts so frozen anchor completions
+re-scored every window expose a moving scorer and a proxy
+gain the held-out reference does not corroborate is named
+as a Goodhart gap instead of reported as progress, and diff
+trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -150,6 +154,7 @@ python3 examples/prefix_cache.py
 python3 examples/rollout.py
 python3 examples/moe.py
 python3 examples/gradsync.py
+python3 examples/reward_drift.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2004,6 +2009,109 @@ with fractional scales over a sum reduction. Synthetic by
 construction; they show the rules behave as stated, not
 how often real training runs break them.
 
+### Reward drift contracts
+
+Post-training optimises a proxy. The reward model, verifier,
+or judge that scores completions is not the thing anyone
+actually wants, and the gap between the two is where reward
+hacking lives. The proxy mean climbs window after window
+while a held-out reference, human labels or a verifier the
+policy never trains against, stays flat, so the gain is the
+policy learning the scorer rather than the task. The scorer
+itself moves: a checkpoint is swapped, a judge prompt is
+edited, and scores before and after are compared as if they
+were one scale. Completions get longer and the proxy pays
+for length. Scores pile up at the top of the scale, where
+the proxy can no longer tell good completions from better
+ones. A single window mean, the number training logs
+report, shows none of this.
+
+The mechanism is anchor calibration. Register frozen anchor
+completions with the scores they received at calibration,
+then re-score every anchor in every window. Anchors do not
+change, so movement in their scores is movement in the
+scorer, measured as mean drift, largest single anchor drift
+(a mean can hide two anchors moving in opposite
+directions), and preference order flips between anchor
+pairs.
+
+```python
+from agent_loop_contracts import (
+    RewardDriftLedger, RewardDriftPolicy)
+
+policy = RewardDriftPolicy(
+    max_anchor_mean_drift=0.1, min_policy_samples=2,
+    min_heldout_samples=1, max_goodhart_gap=0.2,
+    reward_min=0.0, reward_max=1.0)
+ledger = RewardDriftLedger(policy)
+ledger.register_anchor("a-low", 0, 0.2,
+                       reward_model_version="rm-1")
+ledger.register_anchor("a-high", 1, 0.8,
+                       reward_model_version="rm-1")
+# window 0 seals as the baseline; window 1 proxy gains on
+# held-out samples while the reference stays flat, and the
+# seal is refused as goodhart_gap_exceeded
+```
+
+`RewardDriftPolicy` requires the anchor mean drift bound,
+because a drift bound is meaningless without the scale it
+was chosen for, and defaults the per-anchor bound to three
+times it. The rest is opt-in: an order flip share bound
+over anchor pairs whose baseline gap clears
+`min_anchor_gap`, the Goodhart gap (how much more the proxy
+gained than the reference on held-out samples, against the
+first sealed window of the epoch), a reference drop bound,
+a per-window proxy gain jump bound, mean completion length
+growth against the baseline window, saturation share at
+the top of a declared scale, and a policy score variance
+floor. Bounds that would be vacuous without their inputs
+are refused at construction: a Goodhart bound needs
+held-out samples required, a saturation bound needs the
+scale top declared. The anchor set freezes at the first
+window, scores from a different reward model version than
+the calibration are refused by name, and a deliberate
+scorer change goes through `rebaseline_anchors`, which
+re-scores the whole anchor set and starts a new baseline
+epoch so gains across the change are incomparable instead
+of silently comparable. Claimed window statistics must
+match the recorded scores exactly. `check_reward_drift`
+grades a recorded run from `register_reward_anchor`,
+`begin_reward_window`, `record_reward_score`,
+`seal_reward_window`, and `rebaseline_reward_anchors`
+records, `reward_drift_contract` packages the grading as a
+trajectory contract, and the CLI gains
+`reward-drift trace.json --max-anchor-mean-drift X` with
+drift, Goodhart, length, and saturation options.
+
+Honest limits. Scores, token counts, sample kinds, and
+reward model versions are trusted as recorded. This checks
+the arithmetic around them, not whether a reference score
+is really held out or whether the anchor set covers the
+behaviours that matter. A scorer can drift on inputs the
+anchors do not resemble and pass here. The Goodhart gap
+compares mean gains, so a collapse on a few held-out
+samples can hide inside a good mean. The first sealed
+window of an epoch is the baseline, so a run whose first
+window is already hacked measures later gains against a
+hacked baseline; anchors guard scorer movement, not a
+policy that was already gaming a stable scorer before
+recording started. What the policy does not declare is not
+judged: with no Goodhart bound declared, a proxy gain with
+a flat reference seals, and the decision still reports the
+gap.
+
+Seeded example, `python3 examples/reward_drift.py`: a
+baseline window seals, a window where the proxy gains and
+the reference does not is refused by name with the gap
+measured, and anchors drifting together refuse the seal as
+scorer movement. The seeded cases catch 26 of 26 planted
+breaks with 0 false positives on 12 clean near misses,
+including drift and Goodhart gap met exactly at the bound,
+a re-baseline starting a new epoch, and undeclared bounds
+passing unjudged. Synthetic by construction; they show the
+rules behave as stated, not how often real post-training
+runs hack their reward.
+
 ## CLI
 
 ```bash
@@ -2113,14 +2221,29 @@ agent-loop-contracts gradsync trace.json --world-size N
                             [--max-grad-norm X]
                             [--max-sample-imbalance X]
                             [--initial-weight-version N] [--json]
+agent-loop-contracts reward-drift trace.json
+                            --max-anchor-mean-drift X
+                            [--max-anchor-item-drift X]
+                            [--max-anchor-order-flip-share X]
+                            [--min-anchor-gap X]
+                            [--min-policy-samples N]
+                            [--min-heldout-samples N]
+                            [--max-goodhart-gap X]
+                            [--max-reference-drop X]
+                            [--max-proxy-gain-per-window X]
+                            [--max-mean-length-growth X]
+                            [--reward-min X] [--reward-max X]
+                            [--max-saturated-share X]
+                            [--min-policy-score-std X]
+                            [--min-anchors N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-seven faulty agents and
-twenty-one clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-eight faulty agents and
+twenty-two clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2143,20 +2266,23 @@ another tenant's pinned prefix, and a post-training loop
 training on a rollout group sampled three policy versions
 ago, past its lag bound, a router accepting tokens at
 one expert past its capacity factor buffer instead of
-counting them as dropped, and a training loop sealing a
+counting them as dropped, a training loop sealing a
 step with one rank missing from the all-reduce and
-applying the update as if the full batch contributed.
+applying the update as if the full batch contributed, and
+a post-training loop sealing a window where the proxy
+gained on held-out samples and the reference did not, and
+training on the gain as progress.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 27 of 27 faulty scenarios |
-| Faults detected | 27 of 27 (100%) |
-| Harm prevented | 27 of 27 (100%) |
-| Rollback verified | 27 of 27 detected runs (100%) |
-| False positives | 0 of 21 clean scenarios (0%) |
+| Baseline harm stood | 28 of 28 faulty scenarios |
+| Faults detected | 28 of 28 (100%) |
+| Harm prevented | 28 of 28 (100%) |
+| Rollback verified | 28 of 28 detected runs (100%) |
+| False positives | 0 of 22 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2252,6 +2378,14 @@ for evals on your own workload. The benchmark code is in
   agreement proves the replicas match each other rather
   than the truth, and undeclared agreement rules pass
   unjudged by design.
+- Reward drift contracts grade recorded scores, token
+  counts, sample kinds, and reward model versions. Anchor
+  drift proves the scorer moved on the anchors, not that it
+  stayed put elsewhere; the Goodhart gap compares mean
+  gains against the first sealed window of an epoch, so a
+  hacked baseline or a collapse on a few held-out samples
+  can hide inside the mean, and undeclared bounds pass
+  unjudged by design.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2263,7 +2397,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-892 tests, standard library only, no network.
+936 tests, standard library only, no network.
 
 ## Roadmap
 

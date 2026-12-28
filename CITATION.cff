@@ -46,14 +46,18 @@ abstract: >-
   training to gradient synchronisation contracts with
   participant completeness, staleness bounds, effective
   weight arithmetic for uneven shards, and replica checksum
-  agreement, and diffs agent trajectories.
+  agreement, holds post-training to reward drift contracts
+  with frozen anchor completions re-scored every window, a
+  Goodhart gap bound on proxy gain over held-out reference
+  gain, and reward model version pinning with explicit
+  re-baselining, and diffs agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.23.0
+version: 0.24.0
 date-released: 2026-12-28
 license: MIT
 keywords:

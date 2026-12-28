@@ -23,6 +23,7 @@ Commands:
   rollouts   grade a trace for group-relative post-training rollout rules
   moe        grade a trace for mixture-of-experts routing rules
   gradsync   grade a trace for data-parallel gradient sync rules
+  reward-drift grade a trace for reward model score drift rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -78,6 +79,11 @@ from .gradsync import (
 from .moe import MoeLedger, MoePolicy, check_moe_routing
 from .rollout import RolloutLedger, RolloutPolicy, check_rollouts
 from .resume import Checkpoint, check_resume, resume_contract
+from .reward_drift import (
+    RewardDriftLedger,
+    RewardDriftPolicy,
+    check_reward_drift,
+)
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 from .stall import detect_stalls, no_state_cycle
 
@@ -685,6 +691,48 @@ def _demo() -> int:
     print("and replica agreement govern the update. See")
     print("examples/gradsync.py.")
     print()
+    print("Demo 24: a proxy gain the reference does not corroborate")
+    print("-" * 60)
+    drift = RewardDriftLedger(RewardDriftPolicy(
+        max_anchor_mean_drift=0.1, min_policy_samples=2,
+        min_heldout_samples=1, max_goodhart_gap=0.2,
+        reward_min=0.0, reward_max=1.0))
+    drift.register_anchor("a-low", 0, 0.2,
+                          reward_model_version="rm-1")
+    drift.register_anchor("a-high", 1, 0.8,
+                          reward_model_version="rm-1")
+
+    def fill_window(window_id, start, policy_scores, heldout):
+        drift.begin_window(window_id, start)
+        at = start + 1
+        for anchor_id, score in (("a-low", 0.2), ("a-high", 0.8)):
+            drift.record_score(window_id, anchor_id, at, "anchor",
+                               score, reward_model_version="rm-1")
+            at += 1
+        for offset, score in enumerate(policy_scores):
+            drift.record_score(window_id, "p%d" % offset, at,
+                               "policy", score,
+                               reward_model_version="rm-1")
+            at += 1
+        drift.record_score(window_id, "h0", at, "heldout",
+                           heldout[0], reference_score=heldout[1],
+                           reward_model_version="rm-1")
+        return at + 1
+
+    at = fill_window(0, 2, (0.4, 0.6), (0.5, 0.5))
+    sealed = drift.seal_window(0, at)
+    print("baseline window sealed: allowed=%s [%s] policy "
+          "mean %.2f" % (sealed.allowed, sealed.kind,
+                         sealed.policy_mean))
+    at = fill_window(1, at + 1, (0.7, 0.9), (0.9, 0.5))
+    refused = drift.seal_window(1, at)
+    print("proxy up, reference flat: allowed=%s [%s] Goodhart "
+          "gap %.2f" % (refused.allowed, refused.kind,
+                        refused.goodhart_gap))
+    print()
+    print("Anchor drift, order flips, and the Goodhart gap govern")
+    print("the window. See examples/reward_drift.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1131,6 +1179,33 @@ def _gradsync(trace_path, args) -> int:
         max_sample_imbalance=args.max_sample_imbalance,
         initial_weight_version=args.initial_weight_version)
     report = check_gradient_sync(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _reward_drift(trace_path, args) -> int:
+    policy = RewardDriftPolicy(
+        max_anchor_mean_drift=args.max_anchor_mean_drift,
+        max_anchor_item_drift=args.max_anchor_item_drift,
+        max_anchor_order_flip_share=(
+            args.max_anchor_order_flip_share),
+        min_anchor_gap=args.min_anchor_gap,
+        min_policy_samples=args.min_policy_samples,
+        min_heldout_samples=args.min_heldout_samples,
+        max_goodhart_gap=args.max_goodhart_gap,
+        max_reference_drop=args.max_reference_drop,
+        max_proxy_gain_per_window=args.max_proxy_gain_per_window,
+        max_mean_length_growth=args.max_mean_length_growth,
+        reward_min=args.reward_min,
+        reward_max=args.reward_max,
+        max_saturated_share=args.max_saturated_share,
+        min_policy_score_std=args.min_policy_score_std,
+        min_anchors=args.min_anchors)
+    report = check_reward_drift(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -1720,6 +1795,67 @@ def main(argv=None) -> int:
     gradsync_parser.add_argument("--json", action="store_true",
                                  help="print JSON")
 
+    drift_parser = sub.add_parser(
+        "reward-drift",
+        help="grade a trace for reward model score drift rules",
+    )
+    drift_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    drift_parser.add_argument(
+        "--max-anchor-mean-drift", type=float, required=True,
+        help="bound on mean anchor score drift from calibration")
+    drift_parser.add_argument(
+        "--max-anchor-item-drift", type=float,
+        help="bound on the largest single anchor drift "
+        "(default: three times the mean bound)")
+    drift_parser.add_argument(
+        "--max-anchor-order-flip-share", type=float, default=0.0,
+        help="share of anchor pairs whose order may flip "
+        "(default 0)")
+    drift_parser.add_argument(
+        "--min-anchor-gap", type=float, default=0.0,
+        help="baseline anchor gap that carries order signal")
+    drift_parser.add_argument(
+        "--min-policy-samples", type=int, default=1,
+        help="policy samples required per window (default 1)")
+    drift_parser.add_argument(
+        "--min-heldout-samples", type=int, default=0,
+        help="held-out samples required per window (default 0)")
+    drift_parser.add_argument(
+        "--max-goodhart-gap", type=float,
+        help="bound on proxy gain over reference gain on "
+        "held-out samples")
+    drift_parser.add_argument(
+        "--max-reference-drop", type=float,
+        help="bound on the held-out reference mean falling "
+        "below the baseline window")
+    drift_parser.add_argument(
+        "--max-proxy-gain-per-window", type=float,
+        help="bound on the policy proxy mean jump between "
+        "windows")
+    drift_parser.add_argument(
+        "--max-mean-length-growth", type=float,
+        help="bound on mean completion length growth against "
+        "the baseline window, as a ratio minus one")
+    drift_parser.add_argument(
+        "--reward-min", type=float,
+        help="lowest legitimate score on the declared scale")
+    drift_parser.add_argument(
+        "--reward-max", type=float,
+        help="highest legitimate score on the declared scale")
+    drift_parser.add_argument(
+        "--max-saturated-share", type=float,
+        help="share of policy scores allowed at the scale top")
+    drift_parser.add_argument(
+        "--min-policy-score-std", type=float, default=0.0,
+        help="floor on policy score standard deviation")
+    drift_parser.add_argument(
+        "--min-anchors", type=int, default=2,
+        help="anchors required before the first window "
+        "(default 2)")
+    drift_parser.add_argument("--json", action="store_true",
+                              help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1772,6 +1908,8 @@ def main(argv=None) -> int:
             return _moe(args.trace, args)
         if args.command == "gradsync":
             return _gradsync(args.trace, args)
+        if args.command == "reward-drift":
+            return _reward_drift(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

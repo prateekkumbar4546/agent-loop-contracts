@@ -58,8 +58,12 @@ instead of assumed. Hold data-parallel training to gradient
 synchronisation contracts, so a partial all-reduce, a stale
 gradient, an uneven shard silently reweighted by its own
 average, or replicas that diverge after the sync are named
-instead of averaged in. Diff trajectories before shipping a
-change.
+instead of averaged in. Hold post-training to reward drift
+contracts, so frozen anchor completions re-scored every
+window expose a moving scorer, and a proxy gain the held-out
+reference does not corroborate is named as a Goodhart gap
+instead of reported as progress. Diff trajectories before
+shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -337,6 +341,19 @@ from .gradsync import (
     gradient_sync_contract,
     seeded_gradient_sync_cases,
 )
+from .reward_drift import (
+    RewardDriftDecision,
+    RewardDriftFinding,
+    RewardDriftLedger,
+    RewardDriftPolicy,
+    RewardDriftReport,
+    RewardScore,
+    RewardWindow,
+    check_reward_drift,
+    evaluate_reward_drift,
+    reward_drift_contract,
+    seeded_reward_drift_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -357,7 +374,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.23.0"
+__version__ = "0.24.0"
 
 __all__ = [
     "__version__",
@@ -438,6 +455,13 @@ __all__ = [
     "GradientSyncPolicy",
     "GradientSyncReport",
     "GradientSyncStep",
+    "RewardDriftDecision",
+    "RewardDriftFinding",
+    "RewardDriftLedger",
+    "RewardDriftPolicy",
+    "RewardDriftReport",
+    "RewardScore",
+    "RewardWindow",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
@@ -513,6 +537,10 @@ __all__ = [
     "evaluate_gradient_sync",
     "gradient_sync_contract",
     "seeded_gradient_sync_cases",
+    "check_reward_drift",
+    "evaluate_reward_drift",
+    "reward_drift_contract",
+    "seeded_reward_drift_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",
