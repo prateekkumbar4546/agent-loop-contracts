@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.23.0, 2026-12-28
+
+Data-parallel gradient synchronisation contracts for
+training: a partial all-reduce cannot pass as a full batch,
+a stale gradient cannot join the update, and an uneven
+shard cannot silently reweight its samples.
+
+- `GradientSyncPolicy` declares the synchronisation shape:
+  how many ranks, how stale a contributed gradient may be
+  in weight versions (`max_staleness`) and how wide the
+  version spread inside one step may be
+  (`max_version_spread`, defaulting to the staleness
+  bound), the weighting the synchronised gradient must
+  realise (`sample_weighted`, so every sample counts alike,
+  `equal`, so every participating rank counts alike, or
+  `sum`, so local mean gradients are summed), whether a
+  partial all-reduce may stand and with how many
+  participants at minimum, whether post-sync replica
+  checksums and dynamic loss scales must agree, and
+  optional bounds on the recorded gradient norm and shard
+  size imbalance. Weighting is checked as arithmetic: a
+  rank whose local mean gradient is multiplied by `scale`
+  before a reduction that divides by `divisor` has
+  effective weight `scale / divisor`, and that must equal
+  the declared target weight, so a mean all-reduce with
+  corrected scales and a sum all-reduce with fractional
+  scales both pass and an uncorrected uneven shard fails
+  under either spelling. Policies serialise with `to_dict`
+  and `from_dict`, unknown fields rejected, fingerprint
+  verified against contents.
+- `GradientSyncLedger` is the live gate. `begin_step`
+  opens an optimiser step in increasing order,
+  `contribute` records one rank's gradient with the weight
+  version it was computed at, its shard size, its scale,
+  and optionally its gradient norm, loss scale, and local
+  checksum, refusing a duplicate rank, an unknown rank, a
+  zero-sample shard, and a stale or future gradient
+  against the version the step applies to. `seal_step`
+  freezes the step only after checking that the
+  participant set is complete or a declared partial set at
+  or above the minimum, that claimed participants, missing
+  ranks, and total samples match the recorded
+  contributions exactly, that staleness and version spread
+  sit inside the declared bounds, that effective weights
+  match the declared weighting, that loss scales and
+  post-sync checksums agree where the policy requires it,
+  and that the claimed new weight version is exactly one
+  past the version the update applied to. Steps seal in
+  the order they began, a sealed step cannot be replayed
+  or joined late, a refused seal mutates nothing, and the
+  step clock only moves forward.
+- `check_gradient_sync` grades a recorded run, trace, or
+  record list from `begin_grad_step`,
+  `contribute_gradient`, and `seal_grad_step` records, or
+  an `action` field in `args`, nested under
+  `args["gradsync"]` or flat. Findings name the failure:
+  `partial_all_reduce`, `too_few_participants`,
+  `stale_gradient`, `future_gradient`,
+  `version_spread_exceeded`, `loss_scaling_mismatch`,
+  `participant_miscount`, `missing_rank_miscount`,
+  `total_samples_miscount`, `weight_version_miscount`,
+  `replica_divergence`, `checksum_missing`,
+  `checksum_claim_incomplete`, `loss_scale_disagreement`,
+  `loss_scale_missing`, `grad_norm_exceeded`,
+  `grad_norm_missing`, `sample_imbalance_exceeded`,
+  `duplicate_contribution`, `unknown_rank`,
+  `invalid_sample_count`, `contribute_after_seal`,
+  `step_replay`, `step_out_of_order`, `seal_out_of_order`,
+  `unknown_step`, `invalid_gradsync_record`, and
+  `step_regression`. `gradient_sync_contract` packages the
+  grading as a trajectory contract, the CLI gains
+  `gradsync trace.json --world-size N` with staleness,
+  weighting, partial, checksum, and loss scale options and
+  `--json`, exit code 1 on a violated verdict, and the demo
+  gains a partial all-reduce segment. The seeded fault
+  benchmark gains a twenty-seventh scenario, a training
+  loop sealing a step with one rank missing from the
+  all-reduce, with a twenty-first clean counterpart.
+- Honest limits stated in the module and README: ranks,
+  weight versions, shard sizes, scales, norms, loss
+  scales, and checksums are trusted as recorded, so this
+  checks the arithmetic and bookkeeping, not whether a
+  gradient points the right way or a checksum really
+  hashes the weights; checksum agreement proves the
+  replicas match each other, not the truth; the norm of
+  the synchronised gradient cannot be derived from
+  per-rank norms; and what the policy does not declare is
+  not judged, so a step with no checksum policy passes
+  with no checksums and differing loss scales pass when
+  agreement is not declared.
+- Seeded cases catch 24 planted breaks, 0 false positives
+  on 14 clean near misses, including staleness and version
+  spread met exactly at the bound, a declared partial
+  all-reduce at its minimum, and the undeclared-policy
+  pass families. Example in `examples/gradsync.py`.
+- 31 new tests, 892 total.
+
 ## 0.22.0, 2026-12-28
 
 MoE routing contracts for inference and training: a dropped

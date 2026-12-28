@@ -22,6 +22,7 @@ Commands:
   prefix-cache grade a trace for KV prefix cache fairness across tenants
   rollouts   grade a trace for group-relative post-training rollout rules
   moe        grade a trace for mixture-of-experts routing rules
+  gradsync   grade a trace for data-parallel gradient sync rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -69,6 +70,11 @@ from .prefix_cache import (
     check_prefix_cache,
 )
 from .reservation import ReservationLedger, check_reservations
+from .gradsync import (
+    GradientSyncLedger,
+    GradientSyncPolicy,
+    check_gradient_sync,
+)
 from .moe import MoeLedger, MoePolicy, check_moe_routing
 from .rollout import RolloutLedger, RolloutPolicy, check_rollouts
 from .resume import Checkpoint, check_resume, resume_contract
@@ -658,6 +664,27 @@ def _demo() -> int:
     print("router determinism govern the batch. See")
     print("examples/moe.py.")
     print()
+    print("Demo 23: a partial all-reduce cannot pass as a full batch")
+    print("-" * 60)
+    sync = GradientSyncLedger(GradientSyncPolicy(world_size=4))
+    sync.begin_step(0, 0)
+    for rank, count in enumerate((30, 10, 10, 10)):
+        sync.contribute(0, rank, 1 + rank, 0, count)
+    refused = sync.seal_step(0, 5)
+    print("uneven shards, uncorrected scales: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    sync = GradientSyncLedger(GradientSyncPolicy(world_size=4))
+    sync.begin_step(0, 0)
+    for rank in range(3):
+        sync.contribute(0, rank, 1 + rank, 0, 10)
+    refused = sync.seal_step(0, 4)
+    print("three of four ranks sealing: allowed=%s [%s] missing=%s"
+          % (refused.allowed, refused.kind, list(refused.missing)))
+    print()
+    print("Participant completeness, staleness, effective weights,")
+    print("and replica agreement govern the update. See")
+    print("examples/gradsync.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1080,6 +1107,30 @@ def _moe(trace_path, args) -> int:
         normalize_gate_weights=args.normalize_gate_weights,
         allow_unnecessary_drops=args.allow_unnecessary_drops)
     report = check_moe_routing(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _gradsync(trace_path, args) -> int:
+    policy = GradientSyncPolicy(
+        world_size=args.world_size,
+        max_staleness=args.max_staleness,
+        max_version_spread=args.max_version_spread,
+        weighting=args.weighting,
+        allow_partial=args.allow_partial,
+        min_participants=args.min_participants,
+        require_checksum_agreement=(
+            args.require_checksum_agreement),
+        require_loss_scale_agreement=(
+            args.require_loss_scale_agreement),
+        max_grad_norm=args.max_grad_norm,
+        max_sample_imbalance=args.max_sample_imbalance,
+        initial_weight_version=args.initial_weight_version)
+    report = check_gradient_sync(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -1622,6 +1673,53 @@ def main(argv=None) -> int:
     moe_parser.add_argument("--json", action="store_true",
                             help="print JSON")
 
+    gradsync_parser = sub.add_parser(
+        "gradsync",
+        help="grade a trace for data-parallel gradient "
+        "synchronisation rules",
+    )
+    gradsync_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    gradsync_parser.add_argument(
+        "--world-size", type=int, required=True,
+        help="ranks in the data-parallel group")
+    gradsync_parser.add_argument(
+        "--max-staleness", type=int, default=0,
+        help="weight versions a gradient may lag (default 0)")
+    gradsync_parser.add_argument(
+        "--max-version-spread", type=int,
+        help="version spread allowed inside one step "
+        "(default: the staleness bound)")
+    gradsync_parser.add_argument(
+        "--weighting",
+        choices=["sample_weighted", "equal", "sum"],
+        default="sample_weighted",
+        help="declared effective weighting (default "
+        "sample_weighted)")
+    gradsync_parser.add_argument(
+        "--allow-partial", action="store_true",
+        help="allow a partial all-reduce to stand")
+    gradsync_parser.add_argument(
+        "--min-participants", type=int,
+        help="minimum participants for a partial all-reduce")
+    gradsync_parser.add_argument(
+        "--require-checksum-agreement", action="store_true",
+        help="require agreeing post-sync replica checksums")
+    gradsync_parser.add_argument(
+        "--require-loss-scale-agreement", action="store_true",
+        help="require one loss scale across ranks")
+    gradsync_parser.add_argument(
+        "--max-grad-norm", type=float,
+        help="bound on the recorded per-rank gradient norm")
+    gradsync_parser.add_argument(
+        "--max-sample-imbalance", type=float,
+        help="bound on largest over smallest shard size")
+    gradsync_parser.add_argument(
+        "--initial-weight-version", type=int, default=0,
+        help="weight version the trace starts at (default 0)")
+    gradsync_parser.add_argument("--json", action="store_true",
+                                 help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1672,6 +1770,8 @@ def main(argv=None) -> int:
             return _rollouts(args.trace, args)
         if args.command == "moe":
             return _moe(args.trace, args)
+        if args.command == "gradsync":
+            return _gradsync(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

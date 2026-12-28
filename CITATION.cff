@@ -42,15 +42,18 @@ abstract: >-
   clip order, holds mixture-of-experts routing to MoE
   contracts with expert capacity from a declared capacity
   factor, load balance bounds, dropped token accounting, and
-  router determinism under replay, and diffs agent
-  trajectories.
+  router determinism under replay, holds data-parallel
+  training to gradient synchronisation contracts with
+  participant completeness, staleness bounds, effective
+  weight arithmetic for uneven shards, and replica checksum
+  agreement, and diffs agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.22.0
+version: 0.23.0
 date-released: 2026-12-28
 license: MIT
 keywords:

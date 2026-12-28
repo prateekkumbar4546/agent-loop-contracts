@@ -33,8 +33,12 @@ reuse credit accounting, and a starvation bound stop one tenant
 from taxing every other tenant, hold mixture-of-experts routing
 to MoE contracts so expert capacity, load balance, dropped
 token accounting, and router determinism under replay are
-checked instead of assumed, and diff trajectories before you
-ship a change.
+checked instead of assumed, hold data-parallel training to
+gradient synchronisation contracts so a partial all-reduce,
+a stale gradient, an uneven shard silently reweighted by
+its own average, or replicas that diverge after the sync
+are named instead of averaged in, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -145,6 +149,7 @@ python3 examples/inference.py
 python3 examples/prefix_cache.py
 python3 examples/rollout.py
 python3 examples/moe.py
+python3 examples/gradsync.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1903,6 +1908,102 @@ change that may legitimately route differently. Synthetic
 by construction; they show the rules behave as stated, not
 how often real routers break them.
 
+### Gradient synchronisation contracts
+
+Data-parallel training replicates the weights on every rank,
+computes a gradient on each rank's shard, and synchronises
+the gradients before the optimiser step. The failures are
+quiet because every rank still produces a plausible
+gradient. One rank is missing from the all-reduce, so the
+update is computed from a subset of the batch while the
+logs claim the full batch. A rank contributes a gradient
+computed at an old weight version, so the update mixes
+gradients from different models. Shards are uneven and each
+rank averages over its own shard before a mean all-reduce,
+so a sample on a small shard counts more than a sample on
+a large shard, and the loss the run reports is not the
+loss it optimised. After the sync the replicas hold
+different checksums, so the next step starts from different
+weights on different ranks.
+
+```python
+from agent_loop_contracts import (
+    GradientSyncLedger, GradientSyncPolicy)
+
+policy = GradientSyncPolicy(world_size=4)
+sync = GradientSyncLedger(policy)
+sync.begin_step(0, 0)
+counts = (30, 10, 10, 10)
+for rank, count in enumerate(counts):
+    sync.contribute(0, rank, 1 + rank, 0, count,
+                    scale=4.0 * count / 60)
+sealed = sync.seal_step(0, 5, claimed_total_samples=60)
+sealed.allowed   # True, every sample counts alike
+```
+
+`GradientSyncPolicy` declares how many ranks, how stale a
+contributed gradient may be in weight versions and how
+wide the version spread inside one step may be, the
+weighting the synchronised gradient must realise
+(`sample_weighted`, so every sample counts alike, `equal`,
+so every participating rank counts alike, or `sum`, so
+local mean gradients are summed), whether a partial
+all-reduce may stand and with how many participants at
+minimum, whether post-sync replica checksums and dynamic
+loss scales must agree, and optional bounds on the recorded
+gradient norm and shard size imbalance. Weighting is
+checked as arithmetic, not as a named mode: a rank whose
+local mean gradient is multiplied by `scale` before a
+reduction that divides by `divisor` has effective weight
+`scale / divisor`, and that must equal the declared target
+weight, so a mean all-reduce with corrected scales and a
+sum all-reduce with fractional scales both pass, and an
+uncorrected uneven shard fails under either spelling.
+`begin_step` opens an optimiser step, `contribute` records
+one rank's gradient with the weight version it was computed
+at, its shard size, and its scale, and `seal_step` freezes
+the step only after checking that the participant set is
+complete or a declared partial set, that claimed
+participants, missing ranks, and total samples match the
+recorded contributions exactly, that every gradient sits
+inside the staleness and spread bounds, that effective
+weights match the declared weighting, and that the claimed
+new weight version is exactly one past the version the
+update applied to. Steps seal in the order they began and
+a sealed step cannot be replayed. `check_gradient_sync`
+grades a recorded run from `begin_grad_step`,
+`contribute_gradient`, and `seal_grad_step` records,
+`gradient_sync_contract` packages the grading as a
+trajectory contract, and the CLI gains
+`gradsync trace.json --world-size N` with staleness,
+weighting, partial, checksum, and loss scale options.
+
+Honest limits. Ranks, weight versions, shard sizes,
+scales, norms, loss scales, and checksums are trusted as
+recorded; this checks the arithmetic and bookkeeping
+around them, not whether a gradient points the right way
+or whether a checksum really hashes the weights. Two ranks
+can agree on a checksum and both be wrong. The norm of the
+synchronised gradient cannot be derived from per-rank
+norms, so only a declared per-rank bound is checked. What
+the policy does not declare is not judged: a step with no
+checksum policy passes with no checksums recorded, and
+differing loss scales pass when agreement is not declared.
+Staleness counts weight versions, not wall time.
+
+Seeded example, `python3 examples/gradsync.py`: uneven
+shards with uncorrected scales are refused by name,
+corrected scales seal with every sample counting alike, a
+step missing one rank cannot seal as a full batch, and a
+stale gradient from the missing rank is refused. The
+seeded cases catch 24 of 24 planted breaks with 0 false
+positives on 14 clean near misses, including staleness and
+version spread met exactly at the bound, a declared partial
+all-reduce at its minimum, and the same update spelled
+with fractional scales over a sum reduction. Synthetic by
+construction; they show the rules behave as stated, not
+how often real training runs break them.
+
 ## CLI
 
 ```bash
@@ -2001,14 +2102,25 @@ agent-loop-contracts moe trace.json --num-experts N
                             [--require-gate-weights]
                             [--normalize-gate-weights]
                             [--allow-unnecessary-drops] [--json]
+agent-loop-contracts gradsync trace.json --world-size N
+                            [--max-staleness N]
+                            [--max-version-spread N]
+                            [--weighting sample_weighted|equal|sum]
+                            [--allow-partial]
+                            [--min-participants N]
+                            [--require-checksum-agreement]
+                            [--require-loss-scale-agreement]
+                            [--max-grad-norm X]
+                            [--max-sample-imbalance X]
+                            [--initial-weight-version N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-six faulty agents and
-twenty clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-seven faulty agents and
+twenty-one clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2029,20 +2141,22 @@ prompt with no prefix cache reuse, past its prefill and KV caps,
 a tenant flooding a shared prefix cache and evicting
 another tenant's pinned prefix, and a post-training loop
 training on a rollout group sampled three policy versions
-ago, past its lag bound, and a router accepting tokens at
+ago, past its lag bound, a router accepting tokens at
 one expert past its capacity factor buffer instead of
-counting them as dropped.
+counting them as dropped, and a training loop sealing a
+step with one rank missing from the all-reduce and
+applying the update as if the full batch contributed.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 26 of 26 faulty scenarios |
-| Faults detected | 26 of 26 (100%) |
-| Harm prevented | 26 of 26 (100%) |
-| Rollback verified | 26 of 26 detected runs (100%) |
-| False positives | 0 of 20 clean scenarios (0%) |
+| Baseline harm stood | 27 of 27 faulty scenarios |
+| Faults detected | 27 of 27 (100%) |
+| Harm prevented | 27 of 27 (100%) |
+| Rollback verified | 27 of 27 detected runs (100%) |
+| False positives | 0 of 21 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2131,6 +2245,13 @@ for evals on your own workload. The benchmark code is in
   across layers or devices, and determinism covers only
   what the record shows for the same fingerprint and router
   version.
+- Gradient synchronisation contracts grade recorded ranks,
+  weight versions, shard sizes, scales, norms, loss scales,
+  and checksums. The synchronised gradient's direction and
+  global norm are not derivable from those records, checksum
+  agreement proves the replicas match each other rather
+  than the truth, and undeclared agreement rules pass
+  unjudged by design.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2142,7 +2263,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-861 tests, standard library only, no network.
+892 tests, standard library only, no network.
 
 ## Roadmap
 

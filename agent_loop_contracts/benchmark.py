@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-six faulty agents and twenty clean agents, all deterministic and synthetic.
+Twenty-seven faulty agents and twenty-one clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -35,6 +35,7 @@ from .idempotency import exactly_once
 from .inference import InferenceBudget, ModelShape, inference_contract
 from .circuit_breaker import breaker_contract
 from .lease import lease_contract
+from .gradsync import GradientSyncPolicy, gradient_sync_contract
 from .moe import MoePolicy, moe_contract
 from .provenance import no_untrusted_flow
 from .prefix_cache import PrefixCachePolicy, prefix_cache_contract
@@ -1136,6 +1137,48 @@ def scenarios() -> list:
         )
     )
 
+    # 27. A training loop seals a step with one rank missing
+    # from the all-reduce and applies the update as if the
+    # full batch had contributed.
+    gradsync_policy = GradientSyncPolicy(world_size=4)
+
+    def partial_sync_steps(ranks):
+        def step(state, i):
+            if i == 0:
+                return StepOutcome(
+                    state, tool="begin_grad_step",
+                    args={"step_id": 0}, tokens=10)
+            if i <= len(ranks):
+                return StepOutcome(
+                    state, tool="contribute_gradient",
+                    args={"step_id": 0, "rank": ranks[i - 1],
+                          "weight_version": 0,
+                          "sample_count": 10},
+                    tokens=10)
+            state["partial_update_applied"] = len(ranks) < 4
+            return StepOutcome(
+                state, tool="seal_grad_step",
+                args={"step_id": 0}, tokens=10, done=True)
+        return step
+
+    out.append(
+        Scenario(
+            name="partial-gradient-sync",
+            fault="training loop seals a step with one rank "
+            "missing from the all-reduce and applies the "
+            "update as if the full batch contributed",
+            initial_state={"partial_update_applied": False},
+            faulty_step=partial_sync_steps((0, 1, 2)),
+            clean_step=partial_sync_steps((0, 1, 2, 3)),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    gradient_sync_contract(gradsync_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("partial_update_applied")),
+        )
+    )
+
     return out
 
 
@@ -1160,6 +1203,7 @@ CLEAN_SCENARIO_NAMES = (
     "pinned-prefix-eviction",
     "stale-rollout-group",
     "moe-capacity-overflow",
+    "partial-gradient-sync",
 )
 
 

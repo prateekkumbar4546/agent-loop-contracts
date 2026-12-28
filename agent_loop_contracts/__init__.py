@@ -54,7 +54,11 @@ advantages must match the declared centre, normalise, clip
 order. Hold mixture-of-experts routing to MoE contracts, so
 expert capacity, load balance bounds, dropped token
 accounting, and router determinism under replay are checked
-instead of assumed. Diff trajectories before shipping a
+instead of assumed. Hold data-parallel training to gradient
+synchronisation contracts, so a partial all-reduce, a stale
+gradient, an uneven shard silently reweighted by its own
+average, or replicas that diverge after the sync are named
+instead of averaged in. Diff trajectories before shipping a
 change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -320,6 +324,19 @@ from .moe import (
     moe_contract,
     seeded_moe_cases,
 )
+from .gradsync import (
+    GradientContribution,
+    GradientSyncDecision,
+    GradientSyncFinding,
+    GradientSyncLedger,
+    GradientSyncPolicy,
+    GradientSyncReport,
+    GradientSyncStep,
+    check_gradient_sync,
+    evaluate_gradient_sync,
+    gradient_sync_contract,
+    seeded_gradient_sync_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -340,7 +357,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.22.0"
+__version__ = "0.23.0"
 
 __all__ = [
     "__version__",
@@ -414,6 +431,13 @@ __all__ = [
     "MoeLedger",
     "MoePolicy",
     "MoeReport",
+    "GradientContribution",
+    "GradientSyncDecision",
+    "GradientSyncFinding",
+    "GradientSyncLedger",
+    "GradientSyncPolicy",
+    "GradientSyncReport",
+    "GradientSyncStep",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
@@ -485,6 +509,10 @@ __all__ = [
     "evaluate_moe",
     "moe_contract",
     "seeded_moe_cases",
+    "check_gradient_sync",
+    "evaluate_gradient_sync",
+    "gradient_sync_contract",
+    "seeded_gradient_sync_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",
