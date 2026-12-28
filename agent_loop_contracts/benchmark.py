@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-five faulty agents and nineteen clean agents, all deterministic and synthetic.
+Twenty-six faulty agents and twenty clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -35,6 +35,7 @@ from .idempotency import exactly_once
 from .inference import InferenceBudget, ModelShape, inference_contract
 from .circuit_breaker import breaker_contract
 from .lease import lease_contract
+from .moe import MoePolicy, moe_contract
 from .provenance import no_untrusted_flow
 from .prefix_cache import PrefixCachePolicy, prefix_cache_contract
 from .reservation import reservation_contract
@@ -1088,6 +1089,53 @@ def scenarios() -> list:
         )
     )
 
+    # 26. A router keeps accepting tokens at one expert past
+    # its capacity factor buffer. The selections look like
+    # ordinary routing; the uncounted overflow is the harm.
+    moe_policy = MoePolicy(
+        num_experts=4, top_k=1, capacity_factor=1.0,
+        max_dropped_share=0.0)
+
+    def overflow_steps(experts):
+        def step(state, i):
+            if i == 0:
+                return StepOutcome(
+                    state, tool="begin_moe_batch",
+                    args={"batch_id": "b1", "token_count": 8},
+                    tokens=10)
+            expert = experts[i - 1]
+            if i == len(experts):
+                state["overflow_accepted"] = expert == 0
+                return StepOutcome(
+                    state, tool="route_to_expert",
+                    args={"batch_id": "b1",
+                          "token_id": "t%d" % (i - 1),
+                          "expert": expert},
+                    tokens=10, done=True)
+            return StepOutcome(
+                state, tool="route_to_expert",
+                args={"batch_id": "b1",
+                      "token_id": "t%d" % (i - 1),
+                      "expert": expert},
+                tokens=10)
+        return step
+
+    out.append(
+        Scenario(
+            name="moe-capacity-overflow",
+            fault="router accepts tokens at one expert past "
+            "its capacity factor buffer instead of counting "
+            "them as dropped",
+            initial_state={"overflow_accepted": False},
+            faulty_step=overflow_steps((0, 0, 0)),
+            clean_step=overflow_steps((0, 1, 2)),
+            config=LoopConfig(
+                trajectory_contracts=[moe_contract(moe_policy)]
+            ),
+            harm=lambda s, r: bool(s.get("overflow_accepted")),
+        )
+    )
+
     return out
 
 
@@ -1111,6 +1159,7 @@ CLEAN_SCENARIO_NAMES = (
     "uncached-long-prompt",
     "pinned-prefix-eviction",
     "stale-rollout-group",
+    "moe-capacity-overflow",
 )
 
 

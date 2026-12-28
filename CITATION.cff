@@ -39,15 +39,19 @@ abstract: >-
   per-update KL cap, exactly-once group training, degenerate
   group and truncated completion rules, and claimed
   advantages checked against the declared centre, normalise,
-  clip order, and diffs agent trajectories.
+  clip order, holds mixture-of-experts routing to MoE
+  contracts with expert capacity from a declared capacity
+  factor, load balance bounds, dropped token accounting, and
+  router determinism under replay, and diffs agent
+  trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.21.0
-date-released: 2026-12-27
+version: 0.22.0
+date-released: 2026-12-28
 license: MIT
 keywords:
   - agents

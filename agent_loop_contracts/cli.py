@@ -21,6 +21,7 @@ Commands:
   inference  grade a trace against an inference budget for model calls
   prefix-cache grade a trace for KV prefix cache fairness across tenants
   rollouts   grade a trace for group-relative post-training rollout rules
+  moe        grade a trace for mixture-of-experts routing rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -68,6 +69,7 @@ from .prefix_cache import (
     check_prefix_cache,
 )
 from .reservation import ReservationLedger, check_reservations
+from .moe import MoeLedger, MoePolicy, check_moe_routing
 from .rollout import RolloutLedger, RolloutPolicy, check_rollouts
 from .resume import Checkpoint, check_resume, resume_contract
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -627,6 +629,35 @@ def _demo() -> int:
     print("declared advantage order govern the update. See")
     print("examples/rollout.py.")
     print()
+    print("Demo 22: dropped MoE tokens cannot go uncounted")
+    print("-" * 60)
+    router = MoeLedger(MoePolicy(
+        num_experts=4, top_k=2, capacity_factor=1.25,
+        max_expert_share=0.6, min_expert_share=0.1,
+        max_dropped_share=0.125))
+    router.begin_batch("b1", 0, 8, input_fingerprint="input-1")
+    step = 1
+    for offset in range(8):
+        for expert in ((0, 1) if offset % 2 == 0 else (2, 3)):
+            router.route("b1", "t%d" % offset, expert, step)
+            step += 1
+    sealed = router.seal_batch(
+        "b1", step, claimed_dropped=0, claimed_accepted=16)
+    print("balanced batch sealed: allowed=%s [%s] accepted=%d "
+          "dropped=%d" % (sealed.allowed, sealed.kind,
+                          sealed.accepted, sealed.dropped))
+    router.begin_batch("b2", step + 1, 8)
+    for offset in range(5):
+        router.route("b2", "t%d" % offset, 0, step + 2 + offset)
+    refused = router.route("b2", "t5", 0, step + 7)
+    print("sixth accepted token at expert 0, capacity %d: "
+          "allowed=%s [%s]" % (refused.capacity,
+                               refused.allowed, refused.kind))
+    print()
+    print("Expert capacity, load balance, drop accounting, and")
+    print("router determinism govern the batch. See")
+    print("examples/moe.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1027,6 +1058,28 @@ def _rollouts(trace_path, args) -> int:
     report = check_rollouts(
         _load_json(trace_path), policy,
         current_policy_version=args.current_policy_version)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _moe(trace_path, args) -> int:
+    policy = MoePolicy(
+        num_experts=args.num_experts,
+        top_k=args.top_k,
+        capacity_factor=args.capacity_factor,
+        max_expert_share=args.max_expert_share,
+        min_expert_share=args.min_expert_share,
+        max_load_imbalance=args.max_load_imbalance,
+        max_dropped_share=args.max_dropped_share,
+        max_fully_dropped_share=args.max_fully_dropped_share,
+        require_gate_weights=args.require_gate_weights,
+        normalize_gate_weights=args.normalize_gate_weights,
+        allow_unnecessary_drops=args.allow_unnecessary_drops)
+    report = check_moe_routing(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -1522,6 +1575,53 @@ def main(argv=None) -> int:
     rollout_parser.add_argument("--json", action="store_true",
                                 help="print JSON")
 
+    moe_parser = sub.add_parser(
+        "moe",
+        help="grade a trace for mixture-of-experts routing "
+        "rules",
+    )
+    moe_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    moe_parser.add_argument(
+        "--num-experts", type=int, required=True,
+        help="experts in the layer")
+    moe_parser.add_argument(
+        "--top-k", type=int, default=1,
+        help="experts each token selects (default 1)")
+    for flag, help_text in (
+            ("--capacity-factor",
+             "expert buffer size as a multiple of the mean "
+             "load (default 1)"),
+            ("--max-expert-share",
+             "bound on the hottest expert share of selected "
+             "assignments, for example 0.6"),
+            ("--min-expert-share",
+             "floor on the coldest expert share, for "
+             "example 0.1"),
+            ("--max-load-imbalance",
+             "bound on hottest load over mean load"),
+            ("--max-dropped-share",
+             "share of assignments a batch may drop, for "
+             "example 0.125 (default 0)"),
+            ("--max-fully-dropped-share",
+             "share of tokens that may lose every expert")):
+        moe_parser.add_argument(flag, type=float,
+                                help=help_text)
+    moe_parser.add_argument(
+        "--require-gate-weights", action="store_true",
+        help="refuse assignments with no recorded gate weight")
+    moe_parser.add_argument(
+        "--normalize-gate-weights", action="store_true",
+        help="require gate weights to sum to 1 per token")
+    moe_parser.add_argument(
+        "--allow-unnecessary-drops", action="store_true",
+        help="allow drops recorded while the expert still "
+        "had capacity")
+    moe_parser.set_defaults(capacity_factor=1.0,
+                            max_dropped_share=0.0)
+    moe_parser.add_argument("--json", action="store_true",
+                            help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1570,6 +1670,8 @@ def main(argv=None) -> int:
             return _prefix_cache(args.trace, args)
         if args.command == "rollouts":
             return _rollouts(args.trace, args)
+        if args.command == "moe":
+            return _moe(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

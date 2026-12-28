@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.22.0, 2026-12-28
+
+MoE routing contracts for inference and training: a dropped
+token cannot go uncounted, and the same input under the same
+router cannot land on different experts.
+
+- `MoePolicy` declares the routing shape: how many experts,
+  how many each token selects (`top_k`), the capacity factor
+  that sizes each expert buffer
+  (`ceil(capacity_factor * tokens * top_k / num_experts)`
+  accepted assignments, the usual Switch-style sizing
+  generalised to top-k), load balance bounds on the hottest
+  and coldest expert share of selected assignments
+  (`max_expert_share`, `min_expert_share`, so a dead expert
+  is refused rather than silently carried) and on the
+  hottest load over the mean (`max_load_imbalance`), the
+  share of assignments and of fully dropped tokens a batch
+  may lose, and whether gate weights must be present and
+  normalised per token. Policies serialise with `to_dict`
+  and `from_dict`, unknown fields rejected, fingerprint
+  verified against contents.
+- `MoeLedger` is the live gate. `begin_batch` opens a batch
+  with a declared token count, an optional input
+  fingerprint, and a router version. `route` records one
+  token-to-expert assignment and refuses an accepted
+  assignment past expert capacity, so overflow must be
+  recorded as dropped instead of accepted past the buffer,
+  a duplicate assignment, a token selecting more than
+  `top_k` experts, an unknown expert, and a token beyond
+  the declared count. `seal_batch` freezes a complete batch
+  only after checking that every token selected exactly
+  `top_k` experts, that claimed accepted, dropped, fully
+  dropped, and per-expert load counts match the recorded
+  assignments exactly, that no assignment was dropped while
+  its expert still had room (unless
+  `allow_unnecessary_drops` declares priority dropping),
+  that dropped shares and load balance sit inside the
+  declared bounds, that gate weights satisfy the
+  declaration, and that a batch with the same input
+  fingerprint under the same router version routed
+  identically before. Accepted plus dropped therefore
+  equals tokens times top_k, and a token that lost every
+  expert is counted separately from one that lost a single
+  assignment. `replay_batch` re-checks a claimed re-routing
+  of a sealed batch assignment by assignment, experts and
+  dropped flags exact, gate weights within tolerance, and
+  a replay under a different router version is refused as
+  a different computation. A refused seal mutates nothing,
+  so the batch stays open to be corrected. The step clock
+  only moves forward.
+- `check_moe_routing` grades a recorded run, trace, or
+  record list from `begin_moe_batch`, `route_to_expert`,
+  `seal_moe_batch`, and `replay_moe_batch` records, or an
+  `action` field in `args`, nested under `args["moe"]` or
+  flat. Findings name the failure: `capacity_exceeded`,
+  `dropped_token_miscount`, `accepted_token_miscount`,
+  `fully_dropped_miscount`, `load_miscount`,
+  `load_claim_incomplete`, `unnecessary_drop`,
+  `dropped_share_exceeded`,
+  `fully_dropped_share_exceeded`, `expert_share_exceeded`,
+  `dead_expert`, `load_imbalance_exceeded`,
+  `nondeterministic_router`, `replay_mismatch`,
+  `replay_router_version_mismatch`, `batch_not_sealed`,
+  `duplicate_assignment`, `top_k_exceeded`,
+  `unknown_expert`, `token_count_exceeded`,
+  `incomplete_batch`, `incomplete_token_routing`,
+  `gate_weight_missing`, `gate_weights_not_normalised`,
+  `route_after_seal`, `batch_conflict`, `unknown_batch`,
+  `invalid_moe_record`, and `step_regression`.
+  `moe_contract` packages the grading as a trajectory
+  contract, the CLI gains `moe trace.json --num-experts N`
+  with top-k, capacity factor, balance, dropped share, and
+  gate weight options and `--json`, exit code 1 on a
+  violated verdict, and the demo gains a dropped-token
+  accounting segment. The seeded fault benchmark gains a
+  twenty-sixth scenario, a router accepting tokens at one
+  expert past its capacity factor buffer, with a twentieth
+  clean counterpart.
+- Honest limits stated in the module and README: token ids,
+  expert choices, gate weights, dropped flags, input
+  fingerprints, and router versions are trusted as
+  recorded, so this checks the arithmetic and bookkeeping,
+  not whether the router chose well or a fingerprint really
+  identifies the input; determinism covers only what the
+  record shows for the same fingerprint and router version;
+  load balance is per batch, not across layers or devices;
+  capacity counts assignments, not bytes or time; nothing
+  here judges whether dropping tokens was a good trade.
+- Seeded cases catch 19 planted breaks, 0 false positives
+  on 11 clean near misses. Example in `examples/moe.py`.
+- 29 new tests, 861 total.
+
 ## 0.21.0, 2026-12-27
 
 Rollout contracts for group-relative post-training: a stale

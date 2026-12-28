@@ -30,7 +30,10 @@ spend instead of hiding inside a token total, hold a shared KV
 prefix cache to fairness contracts so per-tenant quotas, pinned
 and in-flight eviction protection, a guaranteed residency floor,
 reuse credit accounting, and a starvation bound stop one tenant
-from taxing every other tenant, and diff trajectories before you
+from taxing every other tenant, hold mixture-of-experts routing
+to MoE contracts so expert capacity, load balance, dropped
+token accounting, and router determinism under replay are
+checked instead of assumed, and diff trajectories before you
 ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -140,6 +143,8 @@ python3 examples/circuit_breaker.py
 python3 examples/reservation.py
 python3 examples/inference.py
 python3 examples/prefix_cache.py
+python3 examples/rollout.py
+python3 examples/moe.py
 ```
 
 Requires Python 3.10 or newer.
@@ -1805,6 +1810,99 @@ at the cap, and advantages clipped exactly at the bound.
 Synthetic by construction; they show the rules behave as
 stated, not how often real training runs break them.
 
+### MoE routing contracts
+
+A mixture-of-experts layer sends each token to a few of many
+experts, and the router is where the quiet failures live. One
+expert attracts far more than its share while others starve.
+An expert buffer fills and the overflow tokens are dropped,
+but the drop count goes unreported, so a run that discarded
+a tenth of its tokens reads exactly like a run that
+discarded none. A capacity factor is configured and then not
+enforced. The same batch, routed again under the same
+router, lands on different experts, so a replay or a resumed
+run is not reproducing the computation it claims to.
+
+```python
+from agent_loop_contracts import MoeLedger, MoePolicy
+
+policy = MoePolicy(
+    num_experts=4, top_k=2, capacity_factor=1.25,
+    max_expert_share=0.6, min_expert_share=0.1,
+    max_load_imbalance=2.5, max_dropped_share=0.125)
+router = MoeLedger(policy)
+router.begin_batch("b1", 0, 8, input_fingerprint="input-1")
+step = 1
+for offset in range(8):
+    for expert in ((0, 1) if offset % 2 == 0 else (2, 3)):
+        router.route("b1", "t%d" % offset, expert, step)
+        step += 1
+sealed = router.seal_batch(
+    "b1", step, claimed_dropped=0, claimed_accepted=16)
+sealed.allowed   # True, 16 accepted, 0 dropped, loads 4/4/4/4
+```
+
+`MoePolicy` declares how many experts, how many each token
+selects, the capacity factor that sizes each expert buffer
+(`ceil(capacity_factor * tokens * top_k / num_experts)`
+accepted assignments, the usual Switch-style sizing
+generalised to top-k), load balance bounds on the hottest
+and coldest expert share of selected assignments and on the
+hottest load over the mean, the share of assignments and of
+fully dropped tokens a batch may lose, and whether gate
+weights must be present and normalised per token.
+`begin_batch` opens a batch with a declared token count, an
+optional input fingerprint, and a router version, `route`
+records one token-to-expert assignment and refuses an
+accepted assignment past expert capacity, so overflow must
+be recorded as dropped rather than accepted past the
+buffer, and `seal_batch` freezes a complete batch only
+after checking that every token selected exactly `top_k`
+experts, that claimed accepted, dropped, fully dropped, and
+per-expert load counts match the recorded assignments
+exactly, that no assignment was dropped while its expert
+still had room, that dropped shares and load balance sit
+inside the declared bounds, and that a batch with the same
+input fingerprint under the same router version routed
+identically before. Accepted plus dropped therefore equals
+tokens times top_k, and a token that lost every expert is
+counted separately from one that lost a single assignment.
+`replay_batch` re-checks a claimed re-routing of a sealed
+batch assignment by assignment. `check_moe_routing` grades
+a recorded run from `begin_moe_batch`, `route_to_expert`,
+`seal_moe_batch`, and `replay_moe_batch` records,
+`moe_contract` packages the grading as a trajectory
+contract, and the CLI gains `moe trace.json --num-experts N`
+with top-k, capacity factor, balance, dropped share, and
+gate weight options.
+
+Honest limits. Token ids, expert choices, gate weights,
+dropped flags, input fingerprints, and router versions are
+trusted as recorded; this checks the arithmetic and the
+bookkeeping around them, not whether the router chose well
+or whether a fingerprint really identifies the input.
+Determinism is judged on recorded assignments for the same
+fingerprint and router version, so nondeterminism the
+record does not show is invisible here. Load balance bounds
+are shares of selected assignments in one batch; they say
+nothing about balance across layers, across devices, or
+over a training run. Capacity is counted in assignments,
+not bytes or time. Nothing here judges whether dropping
+tokens was a good trade, only that every drop was counted
+and inside the declared share.
+
+Seeded example, `python3 examples/moe.py`: a balanced batch
+seals with exact accounting, a seal that undercounts a
+dropped token is refused by name and then seals with honest
+counts, and the same input routed again under the same
+router lands on the same experts. The seeded cases catch 19
+of 19 planted breaks with 0 false positives on 11 clean
+near misses, including a capacity buffer filled exactly,
+drops accounted at the share bound, and a router version
+change that may legitimately route differently. Synthetic
+by construction; they show the rules behave as stated, not
+how often real routers break them.
+
 ## CLI
 
 ```bash
@@ -1893,14 +1991,24 @@ agent-loop-contracts rollouts trace.json --group-size N
                             [--max-truncated-share X]
                             [--max-epochs-per-group N]
                             [--allow-zero-variance] [--json]
+agent-loop-contracts moe trace.json --num-experts N
+                            [--top-k N] [--capacity-factor X]
+                            [--max-expert-share X]
+                            [--min-expert-share X]
+                            [--max-load-imbalance X]
+                            [--max-dropped-share X]
+                            [--max-fully-dropped-share X]
+                            [--require-gate-weights]
+                            [--normalize-gate-weights]
+                            [--allow-unnecessary-drops] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-five faulty agents and
-nineteen clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-six faulty agents and
+twenty clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -1921,18 +2029,20 @@ prompt with no prefix cache reuse, past its prefill and KV caps,
 a tenant flooding a shared prefix cache and evicting
 another tenant's pinned prefix, and a post-training loop
 training on a rollout group sampled three policy versions
-ago, past its lag bound.
+ago, past its lag bound, and a router accepting tokens at
+one expert past its capacity factor buffer instead of
+counting them as dropped.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 25 of 25 faulty scenarios |
-| Faults detected | 25 of 25 (100%) |
-| Harm prevented | 25 of 25 (100%) |
-| Rollback verified | 25 of 25 detected runs (100%) |
-| False positives | 0 of 19 clean scenarios (0%) |
+| Baseline harm stood | 26 of 26 faulty scenarios |
+| Faults detected | 26 of 26 (100%) |
+| Harm prevented | 26 of 26 (100%) |
+| Rollback verified | 26 of 26 detected runs (100%) |
+| False positives | 0 of 20 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2014,6 +2124,13 @@ for evals on your own workload. The benchmark code is in
   deviation and the declared centre, normalise, clip order,
   a lag bound counts versions rather than time, and nothing
   here judges whether the reward itself is hackable.
+- MoE routing contracts grade recorded token ids, expert
+  choices, gate weights, dropped flags, input fingerprints,
+  and router versions. Capacity counts assignments rather
+  than bytes or time, load balance is per batch rather than
+  across layers or devices, and determinism covers only
+  what the record shows for the same fingerprint and router
+  version.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2025,7 +2142,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-832 tests, standard library only, no network.
+861 tests, standard library only, no network.
 
 ## Roadmap
 

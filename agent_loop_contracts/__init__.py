@@ -51,7 +51,11 @@ post-training to rollout contracts, so a stale behaviour
 policy, an unreported KL drift, a degenerate group, or a
 replayed group cannot pass as a fresh update, and claimed
 advantages must match the declared centre, normalise, clip
-order. Diff trajectories before shipping a change.
+order. Hold mixture-of-experts routing to MoE contracts, so
+expert capacity, load balance bounds, dropped token
+accounting, and router determinism under replay are checked
+instead of assumed. Diff trajectories before shipping a
+change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -303,6 +307,19 @@ from .rollout import (
     rollout_contract,
     seeded_rollout_cases,
 )
+from .moe import (
+    MoeAssignment,
+    MoeBatch,
+    MoeDecision,
+    MoeFinding,
+    MoeLedger,
+    MoePolicy,
+    MoeReport,
+    check_moe_routing,
+    evaluate_moe,
+    moe_contract,
+    seeded_moe_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -323,7 +340,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.21.0"
+__version__ = "0.22.0"
 
 __all__ = [
     "__version__",
@@ -390,6 +407,13 @@ __all__ = [
     "RolloutLedger",
     "RolloutPolicy",
     "RolloutReport",
+    "MoeAssignment",
+    "MoeBatch",
+    "MoeDecision",
+    "MoeFinding",
+    "MoeLedger",
+    "MoePolicy",
+    "MoeReport",
     "FuzzFinding",
     "FuzzReport",
     "LoopConfig",
@@ -457,6 +481,10 @@ __all__ = [
     "evaluate_rollouts",
     "rollout_contract",
     "seeded_rollout_cases",
+    "check_moe_routing",
+    "evaluate_moe",
+    "moe_contract",
+    "seeded_moe_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",
