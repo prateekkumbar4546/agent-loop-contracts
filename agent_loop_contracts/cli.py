@@ -25,6 +25,7 @@ Commands:
   gradsync   grade a trace for data-parallel gradient sync rules
   reward-drift grade a trace for reward model score drift rules
   contamination grade a trace for eval contamination rules
+  compaction grade a trace for context compaction fidelity rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -84,6 +85,11 @@ from .contamination import (
     ContaminationLedger,
     ContaminationPolicy,
     check_contamination,
+)
+from .compaction import (
+    CompactionLedger,
+    CompactionPolicy,
+    check_compaction,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -768,6 +774,37 @@ def _demo() -> int:
     print("leaks, and source group leakage govern the split.")
     print("See examples/contamination.py.")
     print()
+    print("Demo 26: a compaction that drops a pinned constraint")
+    print("-" * 60)
+    gate = CompactionLedger(CompactionPolicy(
+        max_summary_ratio=0.5))
+    gate.declare_fact(
+        "c1", 0, "constraint", "refund-approval",
+        "manager approval", polarity="negated", source="user")
+    gate.declare_fact(
+        "id1", 1, "identifier", "order", "ORD-1042",
+        source="tool:lookup")
+    carried = [{"fact_id": "id1", "value": "ORD-1042",
+                "source": "tool:lookup"}]
+    refused = gate.propose_compaction(
+        "cmp-1", 2, 2000, 400, carried)
+    print("constraint dropped: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    carried = [
+        {"fact_id": "c1", "value": "manager approval",
+         "polarity": "negated", "source": "user"},
+        {"fact_id": "id1", "value": "ORD-1042",
+         "source": "tool:lookup"}]
+    accepted = gate.propose_compaction(
+        "cmp-2", 3, 2000, 400, carried)
+    print("faithful summary: allowed=%s [%s] preserved %d"
+          % (accepted.allowed, accepted.kind,
+             accepted.preserved))
+    print()
+    print("Pinned commitments, constraints, identifiers, and")
+    print("unresolved items must survive compaction exactly.")
+    print("See examples/compaction.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1261,6 +1298,29 @@ def _contamination(trace_path, args) -> int:
         min_eval_items=args.min_eval_items,
         min_training_items=args.min_training_items)
     report = check_contamination(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _compaction(trace_path, args) -> int:
+    pinned = None
+    if args.pinned_kinds:
+        pinned = tuple(
+            k.strip() for k in args.pinned_kinds.split(",")
+            if k.strip())
+    policy_kwargs = {}
+    if pinned is not None:
+        policy_kwargs["pinned_kinds"] = pinned
+    policy = CompactionPolicy(
+        max_summary_ratio=args.max_summary_ratio,
+        require_provenance=not args.no_provenance,
+        allow_invented=args.allow_invented,
+        **policy_kwargs)
+    report = check_compaction(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -1954,6 +2014,31 @@ def main(argv=None) -> int:
     contamination_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    compaction_parser = sub.add_parser(
+        "compaction",
+        help="grade a trace for context compaction fidelity "
+        "rules",
+    )
+    compaction_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    compaction_parser.add_argument(
+        "--max-summary-ratio", type=float, required=True,
+        help="bound on summary characters over source "
+        "characters")
+    compaction_parser.add_argument(
+        "--pinned-kinds",
+        help="comma separated fact kinds that must be "
+        "carried (default all)")
+    compaction_parser.add_argument(
+        "--no-provenance", action="store_true",
+        help="do not require carried facts to keep their "
+        "source label")
+    compaction_parser.add_argument(
+        "--allow-invented", action="store_true",
+        help="permit carried facts that were never declared")
+    compaction_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2010,6 +2095,8 @@ def main(argv=None) -> int:
             return _reward_drift(args.trace, args)
         if args.command == "contamination":
             return _contamination(args.trace, args)
+        if args.command == "compaction":
+            return _compaction(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

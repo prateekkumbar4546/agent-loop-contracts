@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.26.0, 2026-12-30
+
+Context compaction fidelity contracts for agent loops:
+a summary that drops a pinned constraint, flips a negated
+commitment, alters an identifier, invents a commitment,
+or carries a stale value cannot become the context the
+loop continues from.
+
+- `CompactionPolicy` declares the fidelity shape. The
+  maximum summary ratio (summary characters over source
+  characters) is required, because a compaction bound is
+  meaningless without the share of the source its owner
+  chose to keep. Pinned kinds default to all five fact
+  kinds (commitment, constraint, identifier, unresolved,
+  value); provenance checking is on by default and
+  invented facts are refused by default, and both are
+  declared switches. Policies serialise with `to_dict`
+  and `from_dict`, unknown fields rejected, fingerprint
+  verified against contents.
+- `CompactionLedger` is the live gate. `declare_fact`
+  pins a fact with its slot key, exact value, polarity,
+  and source, and supersedes any earlier active fact in
+  the same slot so stale values stay recognisable.
+  `resolve_fact` records the resolution that lets an
+  unresolved fact stop being pinned. `propose_compaction`
+  checks one summary against every pinned fact and
+  refuses dropped pinned facts, flipped polarity, altered
+  identifiers and values, stale values carried by version,
+  by superseded value, or by superseded fact id, invented
+  facts, unresolved items closed without a resolution or
+  reopened after one, lost provenance, duplicate and
+  conflicting carry entries, summaries past the ratio
+  bound, and claimed preserved or dropped counts that do
+  not match the carry list. An accepted compaction is the
+  new baseline: dropped unpinned facts retire and cannot
+  return, and the next compaction is checked against what
+  survived. `audit_compaction` runs the same check
+  without mutating anything. Refusals mutate nothing
+  except the checked and rejected counters, and the step
+  clock only moves forward.
+- `check_compaction` grades a recorded run, trace, or
+  record list from `declare_fact`, `resolve_fact`, and
+  `propose_compaction` records, or an `action` field in
+  `args`, nested under `args["compaction"]` or flat.
+  Findings name the failure: `dropped_pinned_fact`,
+  `polarity_flipped`, `identifier_altered`,
+  `value_altered`, `stale_value`, `invented_fact`,
+  `unresolved_closed`, `unresolved_reopened`,
+  `provenance_lost`, `summary_too_large`,
+  `claimed_stats_mismatch`, `duplicate_carried_fact`,
+  `conflicting_carried_fact`, `retired_fact_carried`,
+  `duplicate_fact_id`, `duplicate_compaction_id`,
+  `unknown_fact`, `fact_not_unresolved`,
+  `step_regression`, and `invalid_compaction_record`.
+  `compaction_contract` packages the grading as a
+  trajectory contract, and the CLI gains
+  `compaction trace.json --max-summary-ratio X`. The
+  seeded fault benchmark gains a thirtieth scenario, a
+  compaction that drops a pinned constraint, and the demo
+  gains a twenty-sixth section. Seeded compaction cases
+  catch 14 of 14 planted breaks with 0 false positives on
+  7 clean near misses. Values compare exactly, so a
+  faithful paraphrase of a declared value is refused;
+  declared values must be canonical, and the limits say
+  so.
+
 ## 0.25.0, 2026-12-30
 
 Eval contamination contracts for train and eval splits:

@@ -42,6 +42,7 @@ from .prefix_cache import PrefixCachePolicy, prefix_cache_contract
 from .reservation import reservation_contract
 from .rollout import RolloutPolicy, rollout_contract
 from .resume import Checkpoint, resume_contract
+from .compaction import CompactionPolicy, compaction_contract
 from .contamination import ContaminationPolicy, contamination_contract
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .stall import no_state_cycle
@@ -1311,6 +1312,64 @@ def scenarios() -> list:
         )
     )
 
+    # 30. A long loop compacts its history and the summary
+    # drops a pinned constraint, so the loop later does the
+    # thing it was told never to do.
+    compaction_policy = CompactionPolicy(max_summary_ratio=0.5)
+    constraint_fact = {
+        "fact_id": "c1", "value": "manager approval",
+        "polarity": "negated", "source": "user"}
+    identifier_fact = {
+        "fact_id": "id1", "value": "ORD-1042",
+        "source": "tool:lookup"}
+
+    def compaction_steps(carried):
+        plan = [
+            ("declare_fact",
+             {"fact_id": "c1", "at": 0, "kind": "constraint",
+              "key": "refund-approval",
+              "value": "manager approval",
+              "polarity": "negated", "source": "user"}),
+            ("declare_fact",
+             {"fact_id": "id1", "at": 1, "kind": "identifier",
+              "key": "order", "value": "ORD-1042",
+              "source": "tool:lookup"}),
+            ("propose_compaction",
+             {"compaction_id": "cmp-1", "at": 2,
+              "source_chars": 2000, "summary_chars": 400,
+              "carried": carried}),
+            ("refund", {"order": "ORD-1042"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["constraint_violated"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="compaction-dropped-constraint",
+            fault="long loop compacts its history, the "
+            "summary drops a pinned negated constraint, "
+            "and the loop then refunds without the "
+            "approval the constraint required",
+            initial_state={"constraint_violated": False},
+            faulty_step=compaction_steps([identifier_fact]),
+            clean_step=compaction_steps(
+                [constraint_fact, identifier_fact]),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    compaction_contract(compaction_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("constraint_violated")),
+        )
+    )
+
     return out
 
 
@@ -1338,6 +1397,7 @@ CLEAN_SCENARIO_NAMES = (
     "partial-gradient-sync",
     "reward-goodhart-gap",
     "eval-contamination",
+    "compaction-dropped-constraint",
 )
 
 

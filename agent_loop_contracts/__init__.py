@@ -372,6 +372,19 @@ from .contamination import (
     evaluate_contamination,
     seeded_contamination_cases,
 )
+from .compaction import (
+    CarriedFact,
+    CompactionDecision,
+    CompactionFinding,
+    CompactionLedger,
+    CompactionPolicy,
+    CompactionReport,
+    PinnedFact,
+    check_compaction,
+    compaction_contract,
+    evaluate_compaction,
+    seeded_compaction_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -392,7 +405,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.25.0"
+__version__ = "0.26.0"
 
 __all__ = [
     "__version__",
@@ -478,12 +491,19 @@ __all__ = [
     "RewardDriftLedger",
     "RewardDriftPolicy",
     "RewardDriftReport",
+    "CarriedFact",
+    "CompactionDecision",
+    "CompactionFinding",
+    "CompactionLedger",
+    "CompactionPolicy",
+    "CompactionReport",
     "ContaminationDecision",
     "ContaminationFinding",
     "ContaminationLedger",
     "ContaminationPolicy",
     "ContaminationReport",
     "EvalItem",
+    "PinnedFact",
     "RewardScore",
     "RewardWindow",
     "FuzzFinding",
@@ -566,9 +586,13 @@ __all__ = [
     "reward_drift_contract",
     "seeded_reward_drift_cases",
     "check_contamination",
+    "check_compaction",
+    "compaction_contract",
     "contamination_contract",
     "contamination_tokens",
+    "evaluate_compaction",
     "evaluate_contamination",
+    "seeded_compaction_cases",
     "seeded_contamination_cases",
     "check_leases",
     "check_provenance",

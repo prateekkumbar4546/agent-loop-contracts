@@ -46,8 +46,14 @@ train and eval split to contamination contracts so an eval
 item copied, embedded, or excerpted into training data, an
 answer key or canary travelling without the question, or a
 split leaking through a shared source group is refused
-before the item joins the training set, and diff
-trajectories before you ship a change.
+before the item joins the training set, hold context
+compaction to fidelity contracts so a summary that drops
+a pinned constraint, flips a negated commitment, alters
+an identifier, invents a commitment, carries a stale
+value over its replacement, closes an unresolved item
+without a resolution, or strips provenance is refused
+before the loop continues from it, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -161,6 +167,7 @@ python3 examples/moe.py
 python3 examples/gradsync.py
 python3 examples/reward_drift.py
 python3 examples/contamination.py
+python3 examples/compaction.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2224,6 +2231,98 @@ bound is declared. Synthetic by construction; they show
 the rules behave as stated, not how often real datasets
 are contaminated.
 
+### Context compaction fidelity contracts
+
+A long-running loop eventually compacts its history: the
+transcript is replaced by a summary and the run continues
+from the summary. The failures are quiet because the
+summary still reads like a summary. A constraint stated
+once is dropped. A negated commitment is carried as an
+affirmed one, so "do not book the refund yet" becomes
+"book the refund". An identifier is paraphrased into a
+different identifier. A commitment nobody made is
+invented. A value superseded hours ago is carried instead
+of its replacement, so the stale value silently wins. An
+unresolved item is written up as settled, and provenance
+is stripped until a user instruction and a tool result
+look the same.
+
+The mechanism is a pinned-fact ledger checked at
+compaction time. Facts that must survive are declared as
+they arise, each with a kind (commitment, constraint,
+identifier, unresolved, or value), a key naming the slot
+it fills, its exact value, its polarity, and its source.
+Declaring a new fact for a slot supersedes the old one,
+so the ledger knows which values are stale. An unresolved
+fact stops being pinned only against a recorded
+resolution. A proposed compaction declares what it
+carries, fact by fact, and is refused when a pinned fact
+is dropped, carried with flipped polarity, an altered
+value, or a superseded version, closed without a
+resolution, or stripped of provenance, and when the
+summary invents a fact or grows past the declared share
+of the source it replaces. An accepted compaction is the
+new baseline, so drift across repeated compactions is
+caught at each step instead of compounding.
+
+```python
+from agent_loop_contracts import (
+    CompactionLedger, CompactionPolicy)
+
+ledger = CompactionLedger(
+    CompactionPolicy(max_summary_ratio=0.5))
+ledger.declare_fact(
+    "c1", 0, "constraint", "refund-approval",
+    "manager approval", polarity="negated", source="user")
+ledger.declare_fact(
+    "id1", 1, "identifier", "order", "ORD-1042",
+    source="tool:lookup")
+# a summary carrying only the identifier is refused as
+# dropped_pinned_fact; carrying the constraint as affirmed
+# is refused as polarity_flipped
+```
+
+`CompactionPolicy` requires the maximum summary ratio,
+because a compaction bound is meaningless without the
+share of the source its owner chose to keep. Which kinds
+are pinned, whether provenance must be carried, and
+whether undeclared facts may appear are declared
+switches, and what the policy does not pin is not judged:
+a dropped unpinned fact retires at an accepted compaction
+and cannot return later. Claimed preserved and dropped
+counts must match the carry list exactly. `check_compaction`
+grades a recorded run from `declare_fact`, `resolve_fact`,
+and `propose_compaction` records, `compaction_contract`
+packages the grading as a trajectory contract, and the
+CLI gains `compaction trace.json --max-summary-ratio X`
+with pinned kind, provenance, and invented fact options.
+
+Honest limits. This checks declared facts against a
+declared carry list, not the summary prose itself. A
+summary that lists every pinned fact faithfully and then
+contradicts one in its free text passes here; binding the
+prose to the carry list is the caller's extraction
+problem, and a fact nobody declared cannot be protected.
+Values compare exactly, so a faithful paraphrase of a
+value is refused as altered unless the declared value is
+already canonical. Polarity is binary, so hedged
+commitments flatten and the hedge is invisible.
+Provenance is a label compared for equality, not a proof
+of origin. The ratio bound measures characters, not
+information, so a short summary can still be a wrong
+summary; the fact checks carry the fidelity claim.
+
+Seeded example, `python3 examples/compaction.py`: a
+dropped constraint, a flipped polarity, and a stale
+budget are each refused by name, and a faithful summary
+is accepted with its preserved count and ratio measured.
+The seeded cases catch 14 of 14 planted breaks with 0
+false positives on 7 clean near misses, including a
+summary ratio met exactly at the bound, a resolved item
+dropping cleanly, and undeclared bounds passing unjudged.
+Synthetic by construction; they show the rules behave as
+stated, not how often real summaries lose facts.
+
 ## CLI
 
 ```bash
@@ -2357,14 +2456,19 @@ agent-loop-contracts contamination trace.json --max-jaccard X
                             [--require-source-group]
                             [--min-eval-items N]
                             [--min-training-items N] [--json]
+agent-loop-contracts compaction trace.json
+                            --max-summary-ratio X
+                            [--pinned-kinds a,b]
+                            [--no-provenance]
+                            [--allow-invented] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-nine faulty agents and
-twenty-three clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty faulty agents and
+twenty-four clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2392,20 +2496,22 @@ step with one rank missing from the all-reduce and
 applying the update as if the full batch contributed, and
 a post-training loop sealing a window where the proxy
 gained on held-out samples and the reference did not, and
-training on the gain as progress, and a data pipeline
+training on the gain as progress, a data pipeline
 sealing a training set whose long document embeds an eval
-item verbatim.
+item verbatim, and a long loop compacting its history
+into a summary that drops a pinned constraint and then
+refunding without the approval it required.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 29 of 29 faulty scenarios |
-| Faults detected | 29 of 29 (100%) |
-| Harm prevented | 29 of 29 (100%) |
-| Rollback verified | 29 of 29 detected runs (100%) |
-| False positives | 0 of 23 clean scenarios (0%) |
+| Baseline harm stood | 30 of 30 faulty scenarios |
+| Faults detected | 30 of 30 (100%) |
+| Harm prevented | 30 of 30 (100%) |
+| Rollback verified | 30 of 30 detected runs (100%) |
+| False positives | 0 of 24 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2514,6 +2620,12 @@ for evals on your own workload. The benchmark code is in
   translation can pass every bound, thresholds are declared
   shapes rather than findings about safe overlap, and
   training data the ledger never saw is invisible to it.
+- Compaction contracts grade declared facts against a
+  declared carry list, not summary prose. A summary that
+  contradicts a faithfully listed fact in free text passes,
+  undeclared facts are unprotected, values compare exactly
+  so faithful paraphrases are refused, and polarity is
+  binary so hedges are invisible.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2525,7 +2637,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-982 tests, standard library only, no network.
+1012 tests, standard library only, no network.
 
 ## Roadmap
 
