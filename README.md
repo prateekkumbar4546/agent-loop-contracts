@@ -41,7 +41,12 @@ are named instead of averaged in, hold post-training to
 reward drift contracts so frozen anchor completions
 re-scored every window expose a moving scorer and a proxy
 gain the held-out reference does not corroborate is named
-as a Goodhart gap instead of reported as progress, and diff
+as a Goodhart gap instead of reported as progress, hold a
+train and eval split to contamination contracts so an eval
+item copied, embedded, or excerpted into training data, an
+answer key or canary travelling without the question, or a
+split leaking through a shared source group is refused
+before the item joins the training set, and diff
 trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -155,6 +160,7 @@ python3 examples/rollout.py
 python3 examples/moe.py
 python3 examples/gradsync.py
 python3 examples/reward_drift.py
+python3 examples/contamination.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2112,6 +2118,112 @@ passing unjudged. Synthetic by construction; they show the
 rules behave as stated, not how often real post-training
 runs hack their reward.
 
+### Eval contamination contracts
+
+An eval only measures generalisation if the model has not
+already seen it. The failures are quiet because the score
+still looks like a score. An eval question is copied into a
+fine-tuning file with the punctuation changed. A long
+training document embeds one eval item verbatim, so the
+overlap is tiny as a share of the document and total as a
+share of the eval item. The prompt is clean but the answer
+key travelled with it. A canary string planted in the eval
+suite shows up in training data, which proves the suite
+itself leaked. Train and eval rows are split by row instead
+of by source, so two rows from one document land on
+opposite sides and the split leaks through the shared
+source even when no text matches.
+
+The mechanism is a declared overlap shape, checked before
+an item is admitted. Text is normalised (Unicode NFKC,
+case folded, punctuation treated as a separator), then
+compared as sets of word shingles under two bounds:
+Jaccard similarity, which catches near-duplicates of
+similar length, and containment, shared shingles over the
+smaller set, which catches an eval item embedded in a long
+document and a short excerpt admitted on its own. Items
+shorter than the shingle size fall back to token sets, so
+a short eval item is still compared instead of skipped.
+
+```python
+from agent_loop_contracts import (
+    ContaminationLedger, ContaminationPolicy)
+
+policy = ContaminationPolicy(
+    max_jaccard=0.5, max_containment=0.8, shingle_size=3)
+ledger = ContaminationLedger(policy)
+ledger.register_eval(
+    "eval-1", 0,
+    "a train leaves the station at dawn and travels "
+    "toward the river crossing near the old mill",
+    answer="forty two kilometres per hour")
+ledger.freeze_eval_suite(1, "suite-1")
+# a clean item is admitted; a long document embedding the
+# eval item is refused as containment_exceeded, and an
+# item carrying only the answer as answer_leak
+```
+
+`ContaminationPolicy` requires the Jaccard bound, because
+an overlap bound is meaningless without the value its
+owner chose for their data, and defaults containment to
+0.8. An exact normalised match is refused at any
+thresholds. Registered answers of at least
+`min_answer_tokens` tokens and a registered canary are
+searched as token sequences inside training text, a shared
+source group across the split is refused even with no
+textual overlap, and `require_source_group` refuses items
+that declare no group. An optional `max_eval_overlap`
+bound keeps near-duplicate eval items from inflating the
+effective sample size, and exact eval duplicates are
+refused regardless. Registering an eval item after
+training items were admitted checks it against them in
+reverse, so a late eval set cannot launder a leak.
+Freezing pins the suite version, sealing freezes both
+sides, and claimed decontamination statistics must match
+the recorded checks exactly, so a report cannot claim a
+maximum similarity the checked items do not support.
+Sealing also refuses a declared answer check that never
+ran because no answer was registered. Candidate pairs
+come from a shingle inverted index, so the check stays
+fast as the suite grows. `check_contamination` grades a
+recorded run from `register_eval_item`, `register_canary`,
+`freeze_eval_suite`, `admit_training_item`, and
+`seal_dataset` records, `contamination_contract` packages
+the grading as a trajectory contract, and the CLI gains
+`contamination trace.json --max-jaccard X` with
+containment, shingle, answer, and source group options.
+
+Honest limits. This is lexical overlap, not semantic
+overlap. A paraphrase, a translation, or a reworded
+question with the same answer and different words can pass
+every bound here; the answer and canary checks catch only
+the leaks that carry those exact token sequences.
+Normalisation folds case, punctuation, and compatibility
+characters, but not number formats, synonyms, or code
+reformatting that renames identifiers. Thresholds are
+declared shapes, not findings about what overlap is safe
+for a given benchmark: boilerplate shared by every item in
+a domain can trip a tight bound, and a loose bound admits
+real near-duplicates. Answers shorter than
+`min_answer_tokens` are not searched, because a two word
+answer matches everywhere. Ids, source groups, and the
+text itself are trusted as recorded; this checks the
+overlap arithmetic around them, not whether the registered
+suite is the suite that was actually run or whether
+training data the ledger never saw contained the eval set.
+
+Seeded example, `python3 examples/contamination.py`: a
+clean item is admitted, a long document embedding the eval
+item is refused on containment with Jaccard inside its
+bound, and an item carrying only the answer is refused as
+an answer leak. The seeded cases catch 12 of 12 planted
+breaks with 0 false positives on 6 clean near misses,
+including a paraphrase passing the lexical bounds and
+near-duplicate eval items passing when no eval overlap
+bound is declared. Synthetic by construction; they show
+the rules behave as stated, not how often real datasets
+are contaminated.
+
 ## CLI
 
 ```bash
@@ -2236,14 +2348,23 @@ agent-loop-contracts reward-drift trace.json
                             [--max-saturated-share X]
                             [--min-policy-score-std X]
                             [--min-anchors N] [--json]
+agent-loop-contracts contamination trace.json --max-jaccard X
+                            [--max-containment X]
+                            [--shingle-size N]
+                            [--no-answer-check]
+                            [--min-answer-tokens N]
+                            [--max-eval-overlap X]
+                            [--require-source-group]
+                            [--min-eval-items N]
+                            [--min-training-items N] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs twenty-eight faulty agents and
-twenty-two clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs twenty-nine faulty agents and
+twenty-three clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2271,18 +2392,20 @@ step with one rank missing from the all-reduce and
 applying the update as if the full batch contributed, and
 a post-training loop sealing a window where the proxy
 gained on held-out samples and the reference did not, and
-training on the gain as progress.
+training on the gain as progress, and a data pipeline
+sealing a training set whose long document embeds an eval
+item verbatim.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 28 of 28 faulty scenarios |
-| Faults detected | 28 of 28 (100%) |
-| Harm prevented | 28 of 28 (100%) |
-| Rollback verified | 28 of 28 detected runs (100%) |
-| False positives | 0 of 22 clean scenarios (0%) |
+| Baseline harm stood | 29 of 29 faulty scenarios |
+| Faults detected | 29 of 29 (100%) |
+| Harm prevented | 29 of 29 (100%) |
+| Rollback verified | 29 of 29 detected runs (100%) |
+| False positives | 0 of 23 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2386,6 +2509,11 @@ for evals on your own workload. The benchmark code is in
   hacked baseline or a collapse on a few held-out samples
   can hide inside the mean, and undeclared bounds pass
   unjudged by design.
+- Contamination contracts grade lexical overlap between
+  recorded training and eval text. A paraphrase or
+  translation can pass every bound, thresholds are declared
+  shapes rather than findings about safe overlap, and
+  training data the ledger never saw is invisible to it.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2397,7 +2525,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-936 tests, standard library only, no network.
+982 tests, standard library only, no network.
 
 ## Roadmap
 

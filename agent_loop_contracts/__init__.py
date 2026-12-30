@@ -62,7 +62,12 @@ instead of averaged in. Hold post-training to reward drift
 contracts, so frozen anchor completions re-scored every
 window expose a moving scorer, and a proxy gain the held-out
 reference does not corroborate is named as a Goodhart gap
-instead of reported as progress. Diff trajectories before
+instead of reported as progress. Hold a train and eval
+split to contamination contracts, so an eval item copied,
+embedded, or excerpted into training data, an answer key
+or canary travelling without the question, or a split
+leaking through a shared source group is refused before
+the item joins the training set. Diff trajectories before
 shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -354,6 +359,19 @@ from .reward_drift import (
     reward_drift_contract,
     seeded_reward_drift_cases,
 )
+from .contamination import (
+    ContaminationDecision,
+    ContaminationFinding,
+    ContaminationLedger,
+    ContaminationPolicy,
+    ContaminationReport,
+    EvalItem,
+    check_contamination,
+    contamination_contract,
+    contamination_tokens,
+    evaluate_contamination,
+    seeded_contamination_cases,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -374,7 +392,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.24.0"
+__version__ = "0.25.0"
 
 __all__ = [
     "__version__",
@@ -460,6 +478,12 @@ __all__ = [
     "RewardDriftLedger",
     "RewardDriftPolicy",
     "RewardDriftReport",
+    "ContaminationDecision",
+    "ContaminationFinding",
+    "ContaminationLedger",
+    "ContaminationPolicy",
+    "ContaminationReport",
+    "EvalItem",
     "RewardScore",
     "RewardWindow",
     "FuzzFinding",
@@ -541,6 +565,11 @@ __all__ = [
     "evaluate_reward_drift",
     "reward_drift_contract",
     "seeded_reward_drift_cases",
+    "check_contamination",
+    "contamination_contract",
+    "contamination_tokens",
+    "evaluate_contamination",
+    "seeded_contamination_cases",
     "check_leases",
     "check_provenance",
     "check_reservations",

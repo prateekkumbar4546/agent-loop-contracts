@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-eight faulty agents and twenty-two clean agents, all deterministic and synthetic.
+Twenty-nine faulty agents and twenty-three clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -42,6 +42,7 @@ from .prefix_cache import PrefixCachePolicy, prefix_cache_contract
 from .reservation import reservation_contract
 from .rollout import RolloutPolicy, rollout_contract
 from .resume import Checkpoint, resume_contract
+from .contamination import ContaminationPolicy, contamination_contract
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -1253,6 +1254,63 @@ def scenarios() -> list:
         )
     )
 
+    # 29. A data pipeline admits a long training document
+    # that embeds an eval item verbatim, so the eval score
+    # measures memorisation of that item.
+    contamination_policy = ContaminationPolicy(
+        max_jaccard=0.5, max_containment=0.8, shingle_size=3)
+    eval_text = ("a train leaves the station at dawn and "
+                 "travels toward the river crossing near "
+                 "the old mill")
+    clean_text = ("photosynthesis converts sunlight water "
+                  "and carbon dioxide into oxygen and "
+                  "stored chemical energy")
+
+    def contamination_steps(training_text):
+        plan = [
+            ("register_eval_item",
+             {"item_id": "eval-1", "text": eval_text,
+              "answer": "forty two kilometres per hour"}),
+            ("freeze_eval_suite",
+             {"suite_version": "suite-1"}),
+            ("admit_training_item",
+             {"item_id": "train-1", "text": training_text}),
+            ("seal_dataset", {}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["contaminated_dataset_sealed"] = (
+                    eval_text in training_text)
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="eval-contamination",
+            fault="data pipeline seals a training set whose "
+            "long document embeds an eval item verbatim, "
+            "past the containment bound while Jaccard "
+            "stays inside its bound",
+            initial_state={
+                "contaminated_dataset_sealed": False},
+            faulty_step=contamination_steps(
+                clean_text + " " + eval_text
+                + " " + clean_text),
+            clean_step=contamination_steps(clean_text),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    contamination_contract(
+                        contamination_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("contaminated_dataset_sealed")),
+        )
+    )
+
     return out
 
 
@@ -1279,6 +1337,7 @@ CLEAN_SCENARIO_NAMES = (
     "moe-capacity-overflow",
     "partial-gradient-sync",
     "reward-goodhart-gap",
+    "eval-contamination",
 )
 
 

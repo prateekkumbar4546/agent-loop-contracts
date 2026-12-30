@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.25.0, 2026-12-30
+
+Eval contamination contracts for train and eval splits:
+an eval item copied, embedded, or excerpted into training
+data cannot join the training set, and neither can an
+answer key, a canary, or a shared source group.
+
+- `ContaminationPolicy` declares the overlap shape. The
+  Jaccard bound on normalised word shingles is required,
+  because an overlap bound is meaningless without the
+  value its owner chose for their data, and the
+  containment bound (shared shingles over the smaller set)
+  defaults to 0.8, which is the bound an eval item
+  embedded in a long document trips while Jaccard stays
+  small. Items shorter than the shingle size fall back to
+  token sets. Opt-in rules cover an eval-internal overlap
+  bound and required source groups; answer checking is on
+  by default for answers of at least `min_answer_tokens`
+  tokens. Policies serialise with `to_dict` and
+  `from_dict`, unknown fields rejected, fingerprint
+  verified against contents.
+- `ContaminationLedger` is the live gate.
+  `register_eval` refuses exact duplicates inside the
+  suite and checks a late eval item against admitted
+  training items in reverse, including its answer.
+  `register_canary` pins one canary and refuses it if
+  admitted training data already contains it.
+  `freeze_eval_suite` pins the suite version and stops
+  further registration. `admit_training` checks one item
+  against every registered eval item through a shingle
+  inverted index and refuses exact matches at any
+  thresholds, near-duplicates, containment breaches,
+  answer leaks, canary leaks, and source group leaks,
+  reporting the closest match and its measured overlap.
+  `audit_training` runs the same check without mutating
+  anything. `seal_dataset` freezes both sides only after
+  the suite is frozen, the declared minimums are met, a
+  declared answer check actually had answers to search,
+  and claimed decontamination statistics match the
+  recorded checks exactly. Refusals mutate nothing except
+  the checked and rejected counters, and the step clock
+  only moves forward.
+- `check_contamination` grades a recorded run, trace, or
+  record list from `register_eval_item`,
+  `register_canary`, `freeze_eval_suite`,
+  `admit_training_item`, and `seal_dataset` records, or
+  an `action` field in `args`, nested under
+  `args["contamination"]` or flat. Findings name the
+  failure: `exact_match`, `near_duplicate`,
+  `containment_exceeded`, `answer_leak`, `canary_leak`,
+  `group_leak`, `exact_eval_duplicate`,
+  `eval_overlap_exceeded`, `eval_suite_frozen`,
+  `eval_suite_not_frozen`, `suite_version_mismatch`,
+  `canary_mismatch`, `answer_check_vacuous`,
+  `claimed_stats_mismatch`, `duplicate_eval_id`,
+  `duplicate_training_id`, `id_collision`,
+  `dataset_sealed`, and `invalid_contamination_record`.
+  `contamination_contract` packages the grading as a
+  trajectory contract, and the CLI gains
+  `contamination trace.json --max-jaccard X`. The seeded
+  fault benchmark gains a twenty-ninth scenario, an eval
+  item embedded in a long training document, and the demo
+  gains a twenty-fifth section. Seeded contamination cases
+  catch 12 of 12 planted breaks with 0 false positives on
+  6 clean near misses, including a paraphrase passing the
+  lexical bounds, because this is lexical overlap, not
+  semantic overlap, and the limits say so.
+
 ## 0.24.0, 2026-12-28
 
 Reward model score drift contracts for post-training:

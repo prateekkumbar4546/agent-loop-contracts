@@ -24,6 +24,7 @@ Commands:
   moe        grade a trace for mixture-of-experts routing rules
   gradsync   grade a trace for data-parallel gradient sync rules
   reward-drift grade a trace for reward model score drift rules
+  contamination grade a trace for eval contamination rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -79,6 +80,11 @@ from .gradsync import (
 from .moe import MoeLedger, MoePolicy, check_moe_routing
 from .rollout import RolloutLedger, RolloutPolicy, check_rollouts
 from .resume import Checkpoint, check_resume, resume_contract
+from .contamination import (
+    ContaminationLedger,
+    ContaminationPolicy,
+    check_contamination,
+)
 from .reward_drift import (
     RewardDriftLedger,
     RewardDriftPolicy,
@@ -733,6 +739,35 @@ def _demo() -> int:
     print("Anchor drift, order flips, and the Goodhart gap govern")
     print("the window. See examples/reward_drift.py.")
     print()
+    print("Demo 25: an eval item embedded in a training document")
+    print("-" * 60)
+    gate = ContaminationLedger(ContaminationPolicy(
+        max_jaccard=0.5, max_containment=0.8, shingle_size=3))
+    eval_text = ("a train leaves the station at dawn and "
+                 "travels toward the river crossing near "
+                 "the old mill")
+    clean_text = ("photosynthesis converts sunlight water "
+                  "and carbon dioxide into oxygen and "
+                  "stored chemical energy")
+    gate.register_eval(
+        "eval-1", 0, eval_text,
+        answer="forty two kilometres per hour")
+    gate.freeze_eval_suite(1, "suite-1")
+    admitted = gate.admit_training("train-1", 2, clean_text)
+    print("clean item: allowed=%s [%s]"
+          % (admitted.allowed, admitted.kind))
+    refused = gate.admit_training(
+        "train-2", 3, clean_text + " " + eval_text
+        + " " + clean_text)
+    print("embedded eval item: allowed=%s [%s] Jaccard %g "
+          "containment %g"
+          % (refused.allowed, refused.kind, refused.jaccard,
+             refused.containment))
+    print()
+    print("Jaccard and containment bounds, answer and canary")
+    print("leaks, and source group leakage govern the split.")
+    print("See examples/contamination.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1206,6 +1241,26 @@ def _reward_drift(trace_path, args) -> int:
         min_policy_score_std=args.min_policy_score_std,
         min_anchors=args.min_anchors)
     report = check_reward_drift(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _contamination(trace_path, args) -> int:
+    policy = ContaminationPolicy(
+        max_jaccard=args.max_jaccard,
+        max_containment=args.max_containment,
+        shingle_size=args.shingle_size,
+        check_answers=not args.no_answer_check,
+        min_answer_tokens=args.min_answer_tokens,
+        max_eval_overlap=args.max_eval_overlap,
+        require_source_group=args.require_source_group,
+        min_eval_items=args.min_eval_items,
+        min_training_items=args.min_training_items)
+    report = check_contamination(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -1856,6 +1911,49 @@ def main(argv=None) -> int:
     drift_parser.add_argument("--json", action="store_true",
                               help="print JSON")
 
+    contamination_parser = sub.add_parser(
+        "contamination",
+        help="grade a trace for eval contamination rules",
+    )
+    contamination_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    contamination_parser.add_argument(
+        "--max-jaccard", type=float, required=True,
+        help="bound on shingle Jaccard similarity between "
+        "a training item and any eval item")
+    contamination_parser.add_argument(
+        "--max-containment", type=float, default=0.8,
+        help="bound on shared shingles over the smaller "
+        "set (default 0.8)")
+    contamination_parser.add_argument(
+        "--shingle-size", type=int, default=5,
+        help="word shingle width (default 5)")
+    contamination_parser.add_argument(
+        "--no-answer-check", action="store_true",
+        help="do not search registered answers in training "
+        "text")
+    contamination_parser.add_argument(
+        "--min-answer-tokens", type=int, default=3,
+        help="shortest answer searched, in tokens "
+        "(default 3)")
+    contamination_parser.add_argument(
+        "--max-eval-overlap", type=float,
+        help="bound on Jaccard similarity between eval "
+        "items themselves")
+    contamination_parser.add_argument(
+        "--require-source-group", action="store_true",
+        help="refuse items that declare no source group")
+    contamination_parser.add_argument(
+        "--min-eval-items", type=int, default=1,
+        help="eval items required to freeze and seal "
+        "(default 1)")
+    contamination_parser.add_argument(
+        "--min-training-items", type=int, default=1,
+        help="admitted training items required to seal "
+        "(default 1)")
+    contamination_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -1910,6 +2008,8 @@ def main(argv=None) -> int:
             return _gradsync(args.trace, args)
         if args.command == "reward-drift":
             return _reward_drift(args.trace, args)
+        if args.command == "contamination":
+            return _contamination(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

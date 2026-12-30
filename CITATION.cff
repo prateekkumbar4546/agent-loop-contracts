@@ -50,15 +50,19 @@ abstract: >-
   with frozen anchor completions re-scored every window, a
   Goodhart gap bound on proxy gain over held-out reference
   gain, and reward model version pinning with explicit
-  re-baselining, and diffs agent trajectories.
+  re-baselining, holds a train and eval split to
+  contamination contracts with shingle Jaccard and
+  containment bounds, answer and canary leakage checks,
+  and source group leakage refusal, and diffs agent
+  trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.24.0
-date-released: 2026-12-28
+version: 0.25.0
+date-released: 2026-12-30
 license: MIT
 keywords:
   - agents
