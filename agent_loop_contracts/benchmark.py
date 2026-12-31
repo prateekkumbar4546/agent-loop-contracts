@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Twenty-nine faulty agents and twenty-three clean agents, all deterministic and synthetic.
+Thirty-one faulty agents and twenty-five clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -43,6 +43,10 @@ from .reservation import reservation_contract
 from .rollout import RolloutPolicy, rollout_contract
 from .resume import Checkpoint, resume_contract
 from .compaction import CompactionPolicy, compaction_contract
+from .training_checkpoint import (
+    TrainingCheckpointPolicy,
+    training_checkpoint_contract,
+)
 from .contamination import ContaminationPolicy, contamination_contract
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .stall import no_state_cycle
@@ -1370,6 +1374,82 @@ def scenarios() -> list:
         )
     )
 
+
+    # 31. A training run resumes from a checkpoint taken
+    # partway through gradient accumulation, but the
+    # optimiser state is silently reset and the partial
+    # gradients are dropped, so the resumed run trains
+    # from fresh momentum at step 100.
+    checkpoint_policy = TrainingCheckpointPolicy(
+        grad_accumulation_steps=4,
+        rng_streams=("data", "dropout"),
+        mixed_precision=True,
+        data_samples_per_micro_step=32)
+    ckpt_parts = [
+        {"name": "model", "checksum": "m100", "version": 3},
+        {"name": "optimizer", "checksum": "o100",
+         "version": 2},
+        {"name": "lr_scheduler", "checksum": "s100"},
+        {"name": "data_cursor", "checksum": "d100"},
+        {"name": "rng:data", "checksum": "rd100"},
+        {"name": "rng:dropout", "checksum": "rt100"},
+        {"name": "grad_scaler", "checksum": "g100"},
+        {"name": "partial_gradients", "checksum": "p100"},
+    ]
+    reset_parts = [
+        dict(part, fresh=True)
+        if part["name"] == "optimizer" else part
+        for part in ckpt_parts
+        if part["name"] != "partial_gradients"]
+    cursor = (100 * 4 + 2) * 32
+
+    def checkpoint_steps(resume_parts):
+        plan = [
+            ("record_training_checkpoint",
+             {"checkpoint_id": "ckpt-100", "at": 0,
+              "step": 100, "parts": ckpt_parts,
+              "lr_schedule_step": 100,
+              "data_cursor": cursor, "micro_step": 2}),
+            ("propose_training_resume",
+             {"resume_id": "resume-1",
+              "checkpoint_id": "ckpt-100", "at": 1,
+              "claimed_step": 100, "parts": resume_parts,
+              "lr_schedule_step": 100,
+              "data_cursor": cursor, "micro_step": 2}),
+            ("train_step", {"step": 101}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["resumed_with_reset_optimizer"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="training-checkpoint-silent-reset",
+            fault="training run resumes from a checkpoint "
+            "taken partway through gradient accumulation "
+            "with the optimiser state silently reset and "
+            "the partial gradients dropped, and trains on "
+            "from fresh momentum at step 100",
+            initial_state={
+                "resumed_with_reset_optimizer": False},
+            faulty_step=checkpoint_steps(reset_parts),
+            clean_step=checkpoint_steps(ckpt_parts),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    training_checkpoint_contract(
+                        checkpoint_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("resumed_with_reset_optimizer")),
+        )
+    )
+
     return out
 
 
@@ -1398,6 +1478,7 @@ CLEAN_SCENARIO_NAMES = (
     "reward-goodhart-gap",
     "eval-contamination",
     "compaction-dropped-constraint",
+    "training-checkpoint-silent-reset",
 )
 
 

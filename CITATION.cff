@@ -58,15 +58,19 @@ abstract: >-
   commitments, constraints, identifiers, unresolved
   items, and values checked against a summary carry list
   for drops, polarity flips, altered identifiers,
-  invented facts, stale values, and provenance loss, and
-  diffs agent trajectories.
+  invented facts, stale values, and provenance loss,
+  holds a training resume to its checkpoint manifest so
+  optimiser, schedule, data cursor, partial gradient
+  accumulation, scaler, and RNG state match the recorded
+  step exactly instead of silently resetting, and diffs
+  agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.26.0
+version: 0.27.0
 repository-code: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 url: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 date-released: 2026-12-30

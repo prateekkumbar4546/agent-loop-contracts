@@ -26,6 +26,7 @@ Commands:
   reward-drift grade a trace for reward model score drift rules
   contamination grade a trace for eval contamination rules
   compaction grade a trace for context compaction fidelity rules
+  training-checkpoint grade a trace for training checkpoint resume rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -90,6 +91,11 @@ from .compaction import (
     CompactionLedger,
     CompactionPolicy,
     check_compaction,
+)
+from .training_checkpoint import (
+    TrainingCheckpointLedger,
+    TrainingCheckpointPolicy,
+    check_training_checkpoint,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -805,6 +811,47 @@ def _demo() -> int:
     print("unresolved items must survive compaction exactly.")
     print("See examples/compaction.py.")
     print()
+    print("Demo 27: a training resume that resets the optimiser")
+    print("-" * 60)
+    gate = TrainingCheckpointLedger(TrainingCheckpointPolicy(
+        grad_accumulation_steps=4,
+        rng_streams=("data", "dropout"),
+        mixed_precision=True,
+        data_samples_per_micro_step=32))
+    ckpt_parts = [
+        {"name": "model", "checksum": "m100", "version": 3},
+        {"name": "optimizer", "checksum": "o100", "version": 2},
+        {"name": "lr_scheduler", "checksum": "s100"},
+        {"name": "data_cursor", "checksum": "d100"},
+        {"name": "rng:data", "checksum": "rd100"},
+        {"name": "rng:dropout", "checksum": "rt100"},
+        {"name": "grad_scaler", "checksum": "g100"},
+        {"name": "partial_gradients", "checksum": "p100"},
+    ]
+    cursor = (100 * 4 + 2) * 32
+    gate.record_checkpoint(
+        "ckpt-100", 0, 100, ckpt_parts, 100, cursor,
+        micro_step=2)
+    reset_parts = [
+        dict(part, fresh=True) if part["name"] == "optimizer"
+        else part for part in ckpt_parts]
+    refused = gate.propose_resume(
+        "resume-1", "ckpt-100", 1, 100, reset_parts, 100,
+        cursor, micro_step=2)
+    print("optimiser reset: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    accepted = gate.propose_resume(
+        "resume-2", "ckpt-100", 2, 100, ckpt_parts, 100,
+        cursor, micro_step=2)
+    print("faithful resume: allowed=%s [%s] matched %d of %d"
+          % (accepted.allowed, accepted.kind,
+             accepted.parts_matched, accepted.parts_required))
+    print()
+    print("Optimiser, schedule, data cursor, partial")
+    print("accumulation, scaler, and RNG state must match")
+    print("the checkpoint manifest exactly.")
+    print("See examples/training_checkpoint.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1321,6 +1368,37 @@ def _compaction(trace_path, args) -> int:
         allow_invented=args.allow_invented,
         **policy_kwargs)
     report = check_compaction(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _training_checkpoint(trace_path, args) -> int:
+    def names(value):
+        if not value:
+            return None
+        return tuple(
+            name.strip() for name in value.split(",")
+            if name.strip())
+    policy_kwargs = {}
+    if names(args.required_parts) is not None:
+        policy_kwargs["required_parts"] = names(
+            args.required_parts)
+    if names(args.rng_streams) is not None:
+        policy_kwargs["rng_streams"] = names(args.rng_streams)
+    policy = TrainingCheckpointPolicy(
+        grad_accumulation_steps=args.grad_accumulation_steps,
+        mixed_precision=args.mixed_precision,
+        data_samples_per_micro_step=(
+            args.data_samples_per_micro_step),
+        lr_steps_per_global_step=args.lr_steps_per_global_step,
+        allow_extra_parts=args.allow_extra_parts,
+        **policy_kwargs)
+    report = check_training_checkpoint(
+        _load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -2039,6 +2117,42 @@ def main(argv=None) -> int:
     compaction_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    checkpoint_parser = sub.add_parser(
+        "training-checkpoint",
+        help="grade a trace for training checkpoint resume "
+        "rules",
+    )
+    checkpoint_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    checkpoint_parser.add_argument(
+        "--grad-accumulation-steps", type=int, required=True,
+        help="micro steps per optimiser step; bounds the "
+        "partial accumulation micro step")
+    checkpoint_parser.add_argument(
+        "--required-parts",
+        help="comma separated state parts every resume must "
+        "present (default model,optimizer,lr_scheduler,"
+        "data_cursor)")
+    checkpoint_parser.add_argument(
+        "--rng-streams",
+        help="comma separated RNG streams that must each "
+        "appear as an rng:<stream> part")
+    checkpoint_parser.add_argument(
+        "--mixed-precision", action="store_true",
+        help="require grad_scaler state on every resume")
+    checkpoint_parser.add_argument(
+        "--data-samples-per-micro-step", type=int,
+        help="pin the data cursor to (step * accumulation "
+        "+ micro) * samples")
+    checkpoint_parser.add_argument(
+        "--lr-steps-per-global-step", type=int, default=1,
+        help="schedule steps per global step (default 1)")
+    checkpoint_parser.add_argument(
+        "--allow-extra-parts", action="store_true",
+        help="permit parts beyond the required set")
+    checkpoint_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2097,6 +2211,8 @@ def main(argv=None) -> int:
             return _contamination(args.trace, args)
         if args.command == "compaction":
             return _compaction(args.trace, args)
+        if args.command == "training-checkpoint":
+            return _training_checkpoint(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

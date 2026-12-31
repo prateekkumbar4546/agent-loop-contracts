@@ -52,7 +52,11 @@ a pinned constraint, flips a negated commitment, alters
 an identifier, invents a commitment, carries a stale
 value over its replacement, closes an unresolved item
 without a resolution, or strips provenance is refused
-before the loop continues from it, and diff trajectories
+before the loop continues from it, hold a training resume
+to its checkpoint manifest so optimiser, learning rate
+schedule, data cursor, partial gradient accumulation,
+scaler, and RNG state match the recorded step exactly
+instead of silently resetting, and diff trajectories
 before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -168,6 +172,7 @@ python3 examples/gradsync.py
 python3 examples/reward_drift.py
 python3 examples/contamination.py
 python3 examples/compaction.py
+python3 examples/training_checkpoint.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2323,6 +2328,106 @@ dropping cleanly, and undeclared bounds passing unjudged.
 Synthetic by construction; they show the rules behave as
 stated, not how often real summaries lose facts.
 
+### Training checkpoint fidelity contracts
+
+A training run that restarts from a checkpoint can look
+resumed while quietly being a different run. The model
+weights load and the optimiser state does not, so
+momentum restarts from zero. The learning rate schedule
+restarts or skips, so the run trains at a rate nobody
+chose for that step. The data cursor rewinds or jumps,
+so samples are replayed or never seen. A checkpoint
+taken partway through gradient accumulation loses the
+partial gradients, so the next optimiser step is
+computed from fewer micro batches than the accumulation
+count claims. The gradient scaler state is dropped
+under mixed precision, and an RNG stream is reseeded
+instead of restored. Training continues through all of
+it, and the loss still moves.
+
+The mechanism is a checkpoint manifest checked at resume
+time. A policy declares the state parts a resume must
+present, the gradient accumulation count, the RNG
+streams that must be restored, whether mixed precision
+makes scaler state required, and how the data cursor
+and schedule step relate to the global step. A manifest
+records the global step, every part with its checksum
+and format version, the schedule step, the data cursor,
+and the partial accumulation micro step. A resume must
+present every required part matching the manifest
+exactly, keep the micro step inside the accumulation
+window and present the partial gradients when it is
+above zero, keep schedule step and data cursor
+consistent with the global step, and claim the step
+the manifest records. A part claiming fresh initial
+state at a step above zero is refused as a silent reset.
+
+```python
+from agent_loop_contracts import (
+    TrainingCheckpointLedger, TrainingCheckpointPolicy)
+
+ledger = TrainingCheckpointLedger(
+    TrainingCheckpointPolicy(
+        grad_accumulation_steps=4,
+        rng_streams=("data", "dropout"),
+        mixed_precision=True,
+        data_samples_per_micro_step=32))
+ledger.record_checkpoint(
+    "ckpt-100", 0, 100, parts, 100, (100 * 4 + 2) * 32,
+    micro_step=2)
+# a resume presenting the optimiser as fresh state is
+# refused as silent_reset; dropping the partial gradients
+# at micro step 2 is refused as missing_partial_gradients
+```
+
+`TrainingCheckpointPolicy` requires the gradient
+accumulation count, because a micro step bound is
+meaningless without the count its owner chose. Required
+parts default to model, optimiser, schedule, and data
+cursor; RNG streams, mixed precision, samples per micro
+step, schedule steps per global step, and whether extra
+parts may appear are declared switches, and what the
+policy does not declare is not judged: with no RNG
+streams declared, no RNG part is required, and with no
+samples per micro step declared, the data cursor is
+checked against the manifest only. Manifests are
+checked for internal consistency when recorded, so a
+manifest whose schedule step already disagrees with its
+global step never becomes a resume target.
+`check_training_checkpoint` grades a recorded run from
+`record_training_checkpoint` and
+`propose_training_resume` records,
+`training_checkpoint_contract` packages the grading as a
+trajectory contract, and the CLI gains
+`training-checkpoint trace.json
+--grad-accumulation-steps N` with required part, RNG
+stream, mixed precision, and data cursor options.
+
+Honest limits. Checksums prove identity to the
+manifest, not that the manifest itself was correct. A
+manifest recorded with the wrong optimiser checksum, or
+a schedule step consistently recorded and presented at
+the wrong value, passes here, because the resume
+faithfully matches a consistently wrong manifest. The
+arithmetic checks catch only the inconsistencies the
+policy declares. Part names, checksums, versions, and
+the fresh flag are trusted as recorded; a reset part
+that does not declare itself fresh and carries a copied
+checksum is invisible here. Binding checksums to the
+actual state bytes, and the manifest to the run that
+produced it, is the caller's storage problem.
+
+Seeded example, `python3 examples/training_checkpoint.py`:
+a dropped optimiser, a reset optimiser, and a rewound
+data cursor are each refused by name, and a faithful
+resume is accepted with its matched part count measured.
+The seeded cases catch 18 of 18 planted breaks with 0
+false positives on 7 clean near misses, including fresh
+parts at step zero, a micro step of zero with no partial
+gradients, and undeclared bounds passing unjudged.
+Synthetic by construction; they show the rules behave
+as stated, not how often real resumes silently reset.
+
 ## CLI
 
 ```bash
@@ -2461,14 +2566,22 @@ agent-loop-contracts compaction trace.json
                             [--pinned-kinds a,b]
                             [--no-provenance]
                             [--allow-invented] [--json]
+agent-loop-contracts training-checkpoint trace.json
+                            --grad-accumulation-steps N
+                            [--required-parts a,b]
+                            [--rng-streams a,b]
+                            [--mixed-precision]
+                            [--data-samples-per-micro-step N]
+                            [--lr-steps-per-global-step N]
+                            [--allow-extra-parts] [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty faulty agents and
-twenty-four clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-one faulty agents and
+twenty-five clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2500,18 +2613,21 @@ training on the gain as progress, a data pipeline
 sealing a training set whose long document embeds an eval
 item verbatim, and a long loop compacting its history
 into a summary that drops a pinned constraint and then
-refunding without the approval it required.
+refunding without the approval it required, and a
+training run resuming from a checkpoint taken partway
+through gradient accumulation with the optimiser state
+silently reset and the partial gradients dropped.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 30 of 30 faulty scenarios |
-| Faults detected | 30 of 30 (100%) |
-| Harm prevented | 30 of 30 (100%) |
-| Rollback verified | 30 of 30 detected runs (100%) |
-| False positives | 0 of 24 clean scenarios (0%) |
+| Baseline harm stood | 31 of 31 faulty scenarios |
+| Faults detected | 31 of 31 (100%) |
+| Harm prevented | 31 of 31 (100%) |
+| Rollback verified | 31 of 31 detected runs (100%) |
+| False positives | 0 of 25 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2626,6 +2742,12 @@ for evals on your own workload. The benchmark code is in
   undeclared facts are unprotected, values compare exactly
   so faithful paraphrases are refused, and polarity is
   binary so hedges are invisible.
+- Training checkpoint contracts grade presented parts
+  against a recorded manifest. Checksums prove identity
+  to the manifest, not that the manifest was correct, so
+  a consistently wrong manifest passes; part names,
+  checksums, and the fresh flag are trusted as recorded,
+  and undeclared arithmetic bounds pass unjudged.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2637,7 +2759,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1012 tests, standard library only, no network.
+1045 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -2656,7 +2778,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.26.0},
+  version = {0.27.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

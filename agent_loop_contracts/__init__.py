@@ -67,8 +67,15 @@ split to contamination contracts, so an eval item copied,
 embedded, or excerpted into training data, an answer key
 or canary travelling without the question, or a split
 leaking through a shared source group is refused before
-the item joins the training set. Diff trajectories before
-shipping a change.
+the item joins the training set. Hold context
+compaction to fidelity contracts, so a summary that drops
+a pinned constraint or flips a negated commitment cannot
+become the context the loop continues from. Hold a
+training resume
+to its checkpoint manifest, so optimiser, schedule, data
+cursor, partial accumulation, scaler, and RNG state match
+the recorded step exactly instead of silently resetting.
+Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -385,6 +392,19 @@ from .compaction import (
     evaluate_compaction,
     seeded_compaction_cases,
 )
+from .training_checkpoint import (
+    CheckpointManifest,
+    CheckpointPart,
+    TrainingCheckpointDecision,
+    TrainingCheckpointFinding,
+    TrainingCheckpointLedger,
+    TrainingCheckpointPolicy,
+    TrainingCheckpointReport,
+    check_training_checkpoint,
+    evaluate_training_checkpoint,
+    seeded_training_checkpoint_cases,
+    training_checkpoint_contract,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -405,7 +425,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.26.0"
+__version__ = "0.27.0"
 
 __all__ = [
     "__version__",
@@ -504,6 +524,13 @@ __all__ = [
     "ContaminationReport",
     "EvalItem",
     "PinnedFact",
+    "CheckpointManifest",
+    "CheckpointPart",
+    "TrainingCheckpointDecision",
+    "TrainingCheckpointFinding",
+    "TrainingCheckpointLedger",
+    "TrainingCheckpointPolicy",
+    "TrainingCheckpointReport",
     "RewardScore",
     "RewardWindow",
     "FuzzFinding",
@@ -594,6 +621,10 @@ __all__ = [
     "evaluate_contamination",
     "seeded_compaction_cases",
     "seeded_contamination_cases",
+    "check_training_checkpoint",
+    "evaluate_training_checkpoint",
+    "seeded_training_checkpoint_cases",
+    "training_checkpoint_contract",
     "check_leases",
     "check_provenance",
     "check_reservations",

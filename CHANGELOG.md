@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.27.0, 2026-12-30
+
+Training checkpoint fidelity contracts: a training
+resume that drops or silently resets optimiser state,
+restarts the learning rate schedule, rewinds the data
+cursor, loses partial gradient accumulation state,
+drops the gradient scaler under mixed precision, or
+reseeds an RNG stream cannot pass as a faithful resume
+from the recorded checkpoint.
+
+- `TrainingCheckpointPolicy` declares the checkpoint
+  shape. The gradient accumulation count is required,
+  because a micro step bound is meaningless without the
+  count its owner chose. Required parts default to
+  model, optimiser, learning rate schedule, and data
+  cursor; RNG streams, mixed precision, samples per
+  micro step, schedule steps per global step, and
+  whether extra parts may appear are declared switches,
+  and what the policy does not declare is not judged.
+  Policies serialise with `to_dict` and `from_dict`,
+  unknown fields rejected, fingerprint verified against
+  contents.
+- `TrainingCheckpointLedger` is the live gate.
+  `record_checkpoint` validates a manifest for internal
+  consistency and stores it: every required part
+  present with checksum and format version, scaler
+  state present when mixed precision is declared, RNG
+  state present for every declared stream, partial
+  gradients present when the micro step is above zero,
+  micro step inside the accumulation window, schedule
+  step and data cursor consistent with the global step,
+  and no part claiming fresh initial state above step
+  zero. `propose_resume` checks one resume against the
+  recorded manifest and refuses missing, mismatched,
+  conflicting, duplicate, or unexpected parts, checksum
+  and version mismatches, missing scaler, RNG, or
+  partial gradient parts, micro step, schedule step,
+  data cursor, and claimed step mismatches, and silent
+  resets. `audit_resume` runs the same check without
+  mutating anything. Refusals mutate nothing except the
+  checked and rejected counters, and the step clock
+  only moves forward.
+- `check_training_checkpoint` grades a recorded run,
+  trace, or record list from
+  `record_training_checkpoint` and
+  `propose_training_resume` records, or an `action`
+  field in `args`, nested under
+  `args["training_checkpoint"]` or flat. Findings name
+  the failure: `missing_required_part`,
+  `missing_grad_scaler`, `missing_rng_stream`,
+  `missing_partial_gradients`, `checksum_mismatch`,
+  `version_mismatch`, `silent_reset`,
+  `micro_step_out_of_range`, `micro_step_mismatch`,
+  `lr_schedule_step_mismatch`, `data_cursor_mismatch`,
+  `claimed_step_mismatch`, `unexpected_part`,
+  `duplicate_part`, `conflicting_part`, `invalid_part`,
+  `invalid_checkpoint_state`, `unknown_checkpoint`,
+  `duplicate_checkpoint_id`, `duplicate_resume_id`,
+  `step_regression`, and
+  `invalid_training_checkpoint_record`.
+  `training_checkpoint_contract` packages the grading as
+  a trajectory contract, and the CLI gains
+  `training-checkpoint trace.json
+  --grad-accumulation-steps N`. The seeded fault
+  benchmark gains a thirty-first scenario, a training
+  resume with the optimiser silently reset and the
+  partial gradients dropped, and the demo gains a
+  twenty-seventh section. Seeded training checkpoint
+  cases catch 18 of 18 planted breaks with 0 false
+  positives on 7 clean near misses. Checksums prove
+  identity to the manifest, not that the manifest
+  itself was correct; a consistently wrong manifest
+  passes, and the limits say so.
+
 ## 0.26.0, 2026-12-30
 
 Context compaction fidelity contracts for agent loops:
