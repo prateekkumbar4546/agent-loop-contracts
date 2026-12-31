@@ -67,14 +67,18 @@ abstract: >-
   tokens after the first rejection cannot leak into the
   output, rejected KV entries are rolled back, and
   claimed acceptance rates match the recorded counts,
-  and diffs agent trajectories.
+  holds beam search to pruning contracts so kept beams
+  are the top recorded candidates by cumulative score,
+  the length normalised winner is the best finished
+  hypothesis, and a search cannot finish while a live
+  beam could still beat it, and diffs agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.28.0
+version: 0.29.0
 repository-code: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 url: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 date-released: 2026-12-31

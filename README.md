@@ -60,8 +60,12 @@ instead of silently resetting, hold speculative
 decoding to verification contracts so tokens after the
 first rejection cannot leak into the output, rejected
 KV entries are rolled back instead of attended to, and
-claimed acceptance rates match the recorded counts, and
-diff trajectories before you ship a change.
+claimed acceptance rates match the recorded counts, hold
+beam search to pruning contracts so kept beams are the
+top recorded candidates by cumulative score, the length
+normalised winner is the best finished hypothesis, and a
+search cannot finish while a live beam could still beat
+it, and diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -178,6 +182,7 @@ python3 examples/contamination.py
 python3 examples/compaction.py
 python3 examples/training_checkpoint.py
 python3 examples/speculative.py
+python3 examples/beam.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2523,6 +2528,124 @@ end of sequence token. Synthetic by construction; they
 show the rules behave as stated, not how often real
 serving stacks leak rejected tokens.
 
+
+### Beam search contracts
+
+Beam search keeps a fixed number of partial hypotheses
+alive, expands each by one token, and prunes the
+expansions back to the beam width by cumulative log
+probability. Finished hypotheses are set aside and the
+winner is picked at the end, usually after a length
+penalty normalises the cumulative score so short
+hypotheses do not win by saying less. Every step is
+arithmetic on recorded scores, and every step has a
+quiet failure mode. A kept beam whose cumulative score
+is not its parent score plus the token log probability
+was scored by something other than the model. A beam
+kept over a higher scoring recorded expansion means
+the pruning did not rank what it claims to rank. A
+beam that shrinks below the declared width while
+recorded expansions remain throws away search the
+owner paid for. An end of sequence token kept before
+the declared minimum length, or a repeated ngram kept
+under a no repeat rule, means the masks were not
+applied. A winner selected over a better length
+normalised score, or a search declared finished while
+a live beam could still beat the winner, reports a
+winner the search never proved.
+
+The mechanism is a per step expansion record checked
+against a declared policy. A step records the parent
+beams, the candidate expansions considered, and the
+beams kept. Kept beams must be the top beam width
+candidates by cumulative score, ties broken by parent
+index then token id, in that order, with cumulative
+scores that recompute from parent plus token. End of
+sequence selections move to the finished pool and do
+not refill the beam that step, and the next step must
+expand exactly the live beams the last accepted step
+kept. A finish record names the finished hypotheses,
+any live beams left, and the selection. Claimed
+normalised scores are recomputed as cumulative score
+over length to the declared exponent, and the
+selection must be the best normalised score. With
+optimal finish required, which needs a maximum
+length, the finish is refused while a live beam could
+still beat the winner: future log probabilities are
+at most zero, so a live beam's best possible
+normalised score is its current cumulative score over
+the maximum length to the exponent, and if that
+optimistic bound beats the winner, stopping was
+premature.
+
+```python
+from agent_loop_contracts import BeamLedger, BeamPolicy
+
+ledger = BeamLedger(BeamPolicy(
+    beam_width=2, length_penalty_alpha=1.0,
+    eos_token=2, max_length=10,
+    require_optimal_finish=True))
+decision = ledger.verify_step(
+    "search-1", 0,
+    parents=[{"tokens": [10], "cum_logprob": -0.2},
+             {"tokens": [20], "cum_logprob": -0.5}],
+    candidates=[
+        {"parent": 0, "token": 11, "logprob": -0.1},
+        {"parent": 1, "token": 21, "logprob": -0.1},
+        {"parent": 1, "token": 22, "logprob": -0.2}],
+    kept=[{"parent": 0, "token": 11,
+           "cum_logprob": -0.3},
+          {"parent": 1, "token": 22,
+           "cum_logprob": -0.7}])
+# refused as kept_not_top_k: the expansion scoring -0.6
+# was recorded, dropped, and a beam scoring -0.7 kept
+```
+
+`BeamPolicy` requires the beam width, because pruning
+is meaningless without the width its owner chose.
+Length penalty exponent, end of sequence token,
+vocabulary size, minimum and maximum length, no
+repeat ngram size, model version pin, and optimal
+finish are declared switches, and what the policy does
+not declare is not judged. `check_beam` grades a
+recorded run from `beam_step` and `beam_finish`
+records, `beam_contract` packages the grading as a
+trajectory contract, and the CLI gains
+`beam trace.json --beam-width N` with length penalty,
+length, ngram, version, and optimal finish options.
+
+Honest limits. These contracts grade recorded token
+ids and scores, not logits. A step whose parents,
+candidates, and kept beams are internally consistent
+passes even if the candidate pool was truncated before
+recording, because an expansion nobody recorded cannot
+be ranked; the top beam width rule is judged over the
+recorded pool. The declared selection semantics are
+one coherent variant, not every serving stack: stacks
+that refill the beam after an end of sequence
+selection, rank finished hypotheses into the same top
+k, or prune by a score threshold will not match this
+shape. The length penalty is cumulative score over
+length to the exponent; other normalisations are
+different formulas. The premature finish bound is
+optimistic, so it can refuse a finish that would in
+fact have kept its winner; it proves stopping was
+safe, not that stopping was wrong about the eventual
+text.
+
+Seeded example, `python3 examples/beam.py`: a worse
+beam kept over a better expansion and a premature
+finish are each refused by name, and a faithful top
+two and a proved finish are accepted with the winner
+at normalised score -0.40. The seeded cases catch 21
+of 21 planted breaks with 0 false positives on 8 clean
+near misses, including a length penalty picking the
+longer hypothesis, raw scores picking the shorter, an
+optimal finish bound that clears, and a tie broken by
+parent then token. Synthetic by construction; they
+show the rules behave as stated, not how often real
+decoding stacks prune wrong.
+
 ## CLI
 
 ```bash
@@ -2678,14 +2801,22 @@ agent-loop-contracts speculative trace.json
                             [--min-acceptance-rate X]
                             [--min-draft-tokens-for-rate N]
                             [--json]
+agent-loop-contracts beam trace.json --beam-width N
+                            [--length-penalty-alpha X]
+                            [--eos-token N] [--vocab-size N]
+                            [--min-length N] [--max-length N]
+                            [--no-repeat-ngram-size N]
+                            [--model-version V]
+                            [--require-optimal-finish]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-two faulty agents and
-twenty-six clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-three faulty agents and
+twenty-seven clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2722,18 +2853,21 @@ training run resuming from a checkpoint taken partway
 through gradient accumulation with the optimiser state
 silently reset and the partial gradients dropped, and a
 serving loop emitting a draft token from after the first
-rejection and publishing text the target model refused.
-A plain loop with no contracts is the baseline.
+rejection and publishing text the target model refused,
+and a decoding loop keeping a beam scoring -0.7 over a
+recorded expansion scoring -0.6 and publishing its text
+as the winner. A plain loop with no contracts is the
+baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 32 of 32 faulty scenarios |
-| Faults detected | 32 of 32 (100%) |
-| Harm prevented | 32 of 32 (100%) |
-| Rollback verified | 32 of 32 detected runs (100%) |
-| False positives | 0 of 26 clean scenarios (0%) |
+| Baseline harm stood | 33 of 33 faulty scenarios |
+| Faults detected | 33 of 33 (100%) |
+| Harm prevented | 33 of 33 (100%) |
+| Rollback verified | 33 of 33 detected runs (100%) |
+| False positives | 0 of 27 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2861,6 +2995,14 @@ for evals on your own workload. The benchmark code is in
   scope, the acceptance floor is a health bound rather
   than a correctness proof, and tokens per target
   forward is arithmetic, not measured latency.
+- Beam search contracts grade recorded token ids and
+  scores, not logits, so a candidate pool truncated
+  before recording passes unranked. The declared
+  selection semantics are one variant; stacks that
+  refill after end of sequence or prune by threshold
+  will not match. The premature finish bound is
+  optimistic and can refuse a finish that would have
+  kept its winner.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2872,7 +3014,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1082 tests, standard library only, no network.
+1118 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -2891,7 +3033,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.28.0},
+  version = {0.29.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

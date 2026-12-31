@@ -28,6 +28,7 @@ Commands:
   compaction grade a trace for context compaction fidelity rules
   training-checkpoint grade a trace for training checkpoint resume rules
   speculative grade a trace for speculative decoding verification rules
+  beam       grade a trace for beam search pruning and selection rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -103,6 +104,7 @@ from .speculative import (
     SpeculativePolicy,
     check_speculative,
 )
+from .beam import BeamLedger, BeamPolicy, check_beam
 from .reward_drift import (
     RewardDriftLedger,
     RewardDriftPolicy,
@@ -884,6 +886,37 @@ def _demo() -> int:
     print("claimed rates recomputed from the counts.")
     print("See examples/speculative.py.")
     print()
+    print("Demo 29: a beam kept over a better expansion")
+    print("-" * 60)
+    gate = BeamLedger(BeamPolicy(
+        beam_width=2, length_penalty_alpha=1.0,
+        eos_token=2, max_length=10,
+        require_optimal_finish=True))
+    parents = [{"tokens": [10], "cum_logprob": -0.2},
+               {"tokens": [20], "cum_logprob": -0.5}]
+    candidates = [
+        {"parent": 0, "token": 11, "logprob": -0.1},
+        {"parent": 1, "token": 21, "logprob": -0.1},
+        {"parent": 1, "token": 22, "logprob": -0.2}]
+    refused = gate.verify_step(
+        "search-1", 0, parents, candidates,
+        [{"parent": 0, "token": 11, "cum_logprob": -0.3},
+         {"parent": 1, "token": 22, "cum_logprob": -0.7}])
+    print("worse beam kept: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    accepted = gate.verify_step(
+        "search-1", 1, parents, candidates,
+        [{"parent": 0, "token": 11, "cum_logprob": -0.3},
+         {"parent": 1, "token": 21, "cum_logprob": -0.6}])
+    print("top beams kept: allowed=%s [%s] kept %d of %d"
+          % (accepted.allowed, accepted.kind,
+             accepted.kept, accepted.candidates))
+    print()
+    print("Kept beams are the top recorded candidates by")
+    print("cumulative score, and a finish a live beam could")
+    print("still beat is refused as premature.")
+    print("See examples/beam.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1452,6 +1485,26 @@ def _speculative(trace_path, args) -> int:
         min_draft_tokens_for_rate=(
             args.min_draft_tokens_for_rate))
     report = check_speculative(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _beam(trace_path, args) -> int:
+    policy = BeamPolicy(
+        beam_width=args.beam_width,
+        length_penalty_alpha=args.length_penalty_alpha,
+        eos_token=args.eos_token,
+        vocab_size=args.vocab_size,
+        min_length=args.min_length,
+        max_length=args.max_length,
+        no_repeat_ngram_size=args.no_repeat_ngram_size,
+        model_version=args.model_version,
+        require_optimal_finish=args.require_optimal_finish)
+    report = check_beam(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -2248,6 +2301,47 @@ def main(argv=None) -> int:
     speculative_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    beam_parser = sub.add_parser(
+        "beam",
+        help="grade a trace for beam search pruning "
+        "and selection rules",
+    )
+    beam_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    beam_parser.add_argument(
+        "--beam-width", type=int, required=True,
+        help="how many candidates each step selects")
+    beam_parser.add_argument(
+        "--length-penalty-alpha", type=float, default=0.0,
+        help="normalise finished scores by length to "
+        "this exponent (default 0)")
+    beam_parser.add_argument(
+        "--eos-token", type=int,
+        help="end of sequence token; selections carrying "
+        "it move to the finished pool")
+    beam_parser.add_argument(
+        "--vocab-size", type=int,
+        help="bound token ids below this vocabulary size")
+    beam_parser.add_argument(
+        "--min-length", type=int, default=0,
+        help="shortest finished hypothesis allowed")
+    beam_parser.add_argument(
+        "--max-length", type=int,
+        help="longest hypothesis allowed")
+    beam_parser.add_argument(
+        "--no-repeat-ngram-size", type=int,
+        help="refuse a kept beam completing an ngram "
+        "already in its parent")
+    beam_parser.add_argument(
+        "--model-version",
+        help="pin the model version every record must name")
+    beam_parser.add_argument(
+        "--require-optimal-finish", action="store_true",
+        help="refuse a finish a live beam could still "
+        "beat; needs --max-length")
+    beam_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2310,6 +2404,8 @@ def main(argv=None) -> int:
             return _training_checkpoint(args.trace, args)
         if args.command == "speculative":
             return _speculative(args.trace, args)
+        if args.command == "beam":
+            return _beam(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

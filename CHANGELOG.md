@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.29.0, 2026-12-31
+
+Beam search contracts: kept beams must be the top
+recorded candidates by cumulative score, the length
+normalised winner must be the best finished
+hypothesis, and a search cannot finish while a live
+beam could still beat it.
+
+- `BeamPolicy` declares the decoding shape. The beam
+  width is required, because pruning is meaningless
+  without the width its owner chose. Length penalty
+  exponent, end of sequence token, vocabulary size,
+  minimum and maximum length, no repeat ngram size,
+  model version pin, and optimal finish are declared
+  switches, and what the policy does not declare is
+  not judged. Optimal finish needs a maximum length,
+  because without one a live beam has no finite
+  optimistic bound. Policies serialise with `to_dict`
+  and `from_dict`, unknown fields rejected,
+  fingerprint verified against contents.
+- `BeamLedger` is the live gate. `verify_step` checks
+  one expansion step: parents within the width at one
+  length, no finished parent expanded, candidate log
+  probabilities at most zero with no duplicates, kept
+  beams exactly the top beam width candidates by
+  cumulative score with ties by parent then token, in
+  descending order, cumulative scores recomputed from
+  parent plus token, end of sequence selections moving
+  to the finished pool without refilling, minimum and
+  maximum length and no repeat ngram rules, and the
+  next step expanding exactly the live beams kept.
+  `verify_finish` checks the finished pool against the
+  steps that set it aside, recomputes length
+  normalised scores, holds the selection to the best
+  normalised score, and with optimal finish required
+  refuses a finish whose winner a live beam could
+  still beat under the optimistic bound of current
+  cumulative score over maximum length to the
+  exponent. `audit_step` and `audit_finish` run the
+  same checks without mutating anything. Refusals
+  mutate nothing except the checked and rejected
+  counters, and the step clock only moves forward.
+- `check_beam` grades a recorded run, trace, or record
+  list from `beam_step` and `beam_finish` records, or
+  an `action` field in `args`, nested under
+  `args["beam"]` or flat. Findings name the failure:
+  `beam_width_exceeded`, `positive_logprob`,
+  `positive_cum_logprob`, `cum_logprob_mismatch`,
+  `kept_not_candidate`, `kept_not_top_k`,
+  `beam_underfilled`, `kept_not_sorted`,
+  `duplicate_candidate`, `duplicate_parent`,
+  `duplicate_hypothesis`, `finished_parent_expanded`,
+  `parent_length_mismatch`,
+  `parent_continuity_mismatch`, `eos_before_min_length`,
+  `repeated_ngram_kept`, `max_length_exceeded`,
+  `finished_below_min_length`, `finished_without_eos`,
+  `eos_not_last`, `truncated_before_max_length`,
+  `finished_pool_mismatch`, `live_pool_mismatch`,
+  `selected_not_best`, `claimed_score_mismatch`,
+  `premature_finish`, `no_finished_hypothesis`,
+  `model_version_mismatch`, `token_out_of_vocab`,
+  `duplicate_step`, `step_regression`,
+  `search_finished`, and `invalid_beam_record`.
+  `beam_contract` packages the grading as a trajectory
+  contract, and the CLI gains `beam trace.json
+  --beam-width N`. The seeded fault benchmark gains a
+  thirty-third scenario, a decoding loop keeping a
+  beam scoring -0.7 over a recorded expansion scoring
+  -0.6 and publishing its text as the winner, and the
+  demo gains a twenty-ninth section. Seeded beam cases
+  catch 21 of 21 planted breaks with 0 false positives
+  on 8 clean near misses. The contracts grade recorded
+  token ids and scores, not logits, a candidate pool
+  truncated before recording passes unranked, the
+  declared selection semantics are one variant, and
+  the premature finish bound is optimistic; the limits
+  say so.
+- 36 new tests, 1118 total.
+
 ## 0.28.0, 2026-12-31
 
 Speculative decoding contracts: a draft token from

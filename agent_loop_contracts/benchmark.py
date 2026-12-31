@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Thirty-two faulty agents and twenty-six clean agents, all deterministic and synthetic.
+Thirty-three faulty agents and twenty-seven clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -49,6 +49,7 @@ from .training_checkpoint import (
 )
 from .contamination import ContaminationPolicy, contamination_contract
 from .speculative import SpeculativePolicy, speculative_contract
+from .beam import BeamPolicy, beam_contract
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -1504,6 +1505,65 @@ def scenarios() -> list:
         )
     )
 
+    # 33. A decoding loop keeps a worse beam over a
+    # better recorded expansion, then publishes the
+    # text that beam produced as the search winner.
+    beam_policy = BeamPolicy(beam_width=2)
+
+    def beam_steps(kept):
+        plan = [
+            ("beam_step",
+             {"search_id": "search-1", "at": 0,
+              "parents": [
+                  {"tokens": [10], "cum_logprob": -0.2},
+                  {"tokens": [20], "cum_logprob": -0.5}],
+              "candidates": [
+                  {"parent": 0, "token": 11,
+                   "logprob": -0.1},
+                  {"parent": 1, "token": 21,
+                   "logprob": -0.1},
+                  {"parent": 1, "token": 22,
+                   "logprob": -0.2}],
+              "kept": kept}),
+            ("publish", {"search": "search-1"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["worse_beam_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="beam-worse-beam-kept",
+            fault="decoding loop keeps a beam scoring "
+            "-0.7 over a recorded expansion scoring -0.6 "
+            "and publishes its text as the winner",
+            initial_state={
+                "worse_beam_published": False},
+            faulty_step=beam_steps([
+                {"parent": 0, "token": 11,
+                 "cum_logprob": -0.3},
+                {"parent": 1, "token": 22,
+                 "cum_logprob": -0.7}]),
+            clean_step=beam_steps([
+                {"parent": 0, "token": 11,
+                 "cum_logprob": -0.3},
+                {"parent": 1, "token": 21,
+                 "cum_logprob": -0.6}]),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    beam_contract(beam_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("worse_beam_published")),
+        )
+    )
+
     return out
 
 
@@ -1534,6 +1594,7 @@ CLEAN_SCENARIO_NAMES = (
     "compaction-dropped-constraint",
     "training-checkpoint-silent-reset",
     "speculative-rejected-token-leak",
+    "beam-worse-beam-kept",
 )
 
 

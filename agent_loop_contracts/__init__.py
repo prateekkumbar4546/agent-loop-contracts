@@ -78,7 +78,12 @@ the recorded step exactly instead of silently resetting. Hold speculative
 decoding to verification contracts, so tokens after the
 first rejection cannot leak into the output, rejected KV
 entries are rolled back, and claimed acceptance rates
-match the recorded counts. Diff trajectories before shipping a change.
+match the recorded counts. Hold beam search to pruning
+contracts, so kept beams are the top recorded candidates
+by cumulative score, the length normalised winner is the
+best finished hypothesis, and a search cannot finish
+while a live beam could still beat it. Diff trajectories
+before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -408,6 +413,17 @@ from .training_checkpoint import (
     seeded_training_checkpoint_cases,
     training_checkpoint_contract,
 )
+from .beam import (
+    BeamDecision,
+    BeamFinding,
+    BeamLedger,
+    BeamPolicy,
+    BeamReport,
+    beam_contract,
+    check_beam,
+    evaluate_beam,
+    seeded_beam_cases,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -439,7 +455,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 
 __all__ = [
     "__version__",
@@ -640,6 +656,10 @@ __all__ = [
     "evaluate_contamination",
     "seeded_compaction_cases",
     "seeded_contamination_cases",
+    "check_beam",
+    "evaluate_beam",
+    "seeded_beam_cases",
+    "beam_contract",
     "check_speculative",
     "evaluate_speculative",
     "seeded_speculative_cases",
