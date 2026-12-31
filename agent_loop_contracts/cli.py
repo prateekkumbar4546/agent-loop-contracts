@@ -29,6 +29,7 @@ Commands:
   training-checkpoint grade a trace for training checkpoint resume rules
   speculative grade a trace for speculative decoding verification rules
   beam       grade a trace for beam search pruning and selection rules
+  batching   grade a trace for continuous batching fairness rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -105,6 +106,7 @@ from .speculative import (
     check_speculative,
 )
 from .beam import BeamLedger, BeamPolicy, check_beam
+from .batching import BatchingLedger, BatchingPolicy, check_batching
 from .reward_drift import (
     RewardDriftLedger,
     RewardDriftPolicy,
@@ -917,6 +919,38 @@ def _demo() -> int:
     print("still beat is refused as premature.")
     print("See examples/beam.py.")
     print()
+    print("Demo 30: a later arrival jumps the queue")
+    print("-" * 60)
+    gate = BatchingLedger(BatchingPolicy(
+        max_running=2, max_batched_tokens=16,
+        max_wait_steps=4, max_bypass=0,
+        require_work_conserving=True,
+        chunked_prefill=True))
+    for rid in ("req-a", "req-b", "req-c"):
+        gate.verify_arrival(rid, 0, 4)
+    refused = gate.verify_step(0, [
+        {"request_id": "req-b", "phase": "prefill",
+         "tokens": 4},
+        {"request_id": "req-c", "phase": "prefill",
+         "tokens": 4}])
+    print("queue jumped: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    accepted = gate.verify_step(0, [
+        {"request_id": "req-a", "phase": "prefill",
+         "tokens": 4},
+        {"request_id": "req-b", "phase": "prefill",
+         "tokens": 4}])
+    print("head of queue first: allowed=%s [%s] "
+          "%d running, %d waiting"
+          % (accepted.allowed, accepted.kind,
+             accepted.running, accepted.waiting))
+    print()
+    print("Capacity and token budget caps hold every")
+    print("step, later arrivals cannot bypass a waiting")
+    print("request past the declared bound, and no")
+    print("request waits past the starvation bound.")
+    print("See examples/batching.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1505,6 +1539,31 @@ def _beam(trace_path, args) -> int:
         model_version=args.model_version,
         require_optimal_finish=args.require_optimal_finish)
     report = check_beam(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _batching(trace_path, args) -> int:
+    policy = BatchingPolicy(
+        max_running=args.max_running,
+        max_batched_tokens=args.max_batched_tokens,
+        max_wait_steps=args.max_wait_steps,
+        max_bypass=args.max_bypass,
+        require_work_conserving=
+        args.require_work_conserving,
+        chunked_prefill=args.chunked_prefill,
+        preemption_mode=args.preemption_mode,
+        require_preempted_first=
+        args.require_preempted_first,
+        max_preemptions_per_request=
+        args.max_preemptions_per_request,
+        model_version=args.model_version)
+    report = check_batching(_load_json(trace_path),
+                            policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -2342,6 +2401,59 @@ def main(argv=None) -> int:
     beam_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    batching_parser = sub.add_parser(
+        "batching",
+        help="grade a trace for continuous batching "
+        "fairness rules",
+    )
+    batching_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    batching_parser.add_argument(
+        "--max-running", type=int, required=True,
+        help="maximum sequences scheduled in one step")
+    batching_parser.add_argument(
+        "--max-batched-tokens", type=int, required=True,
+        help="maximum prefill plus decode tokens in "
+        "one step")
+    batching_parser.add_argument(
+        "--max-wait-steps", type=int,
+        help="starvation bound on steps spent waiting")
+    batching_parser.add_argument(
+        "--max-bypass", type=int,
+        help="later arrivals allowed ahead of one "
+        "waiting request; zero is strict first come "
+        "first served")
+    batching_parser.add_argument(
+        "--require-work-conserving",
+        action="store_true",
+        help="refuse an idle slot the head of the "
+        "waiting queue would fit")
+    batching_parser.add_argument(
+        "--chunked-prefill", action="store_true",
+        help="allow a prompt to prefill over several "
+        "steps")
+    batching_parser.add_argument(
+        "--preemption-mode",
+        choices=["recompute", "swap"],
+        default="recompute",
+        help="recompute rebuilds prompt plus generated "
+        "tokens after preemption; swap resumes "
+        "decoding directly (default recompute)")
+    batching_parser.add_argument(
+        "--require-preempted-first",
+        action="store_true",
+        help="resume preempted requests before "
+        "admitting new ones")
+    batching_parser.add_argument(
+        "--max-preemptions-per-request", type=int,
+        help="bound preemptions of one request")
+    batching_parser.add_argument(
+        "--model-version",
+        help="pin the model version every record must "
+        "name")
+    batching_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2406,6 +2518,8 @@ def main(argv=None) -> int:
             return _speculative(args.trace, args)
         if args.command == "beam":
             return _beam(args.trace, args)
+        if args.command == "batching":
+            return _batching(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

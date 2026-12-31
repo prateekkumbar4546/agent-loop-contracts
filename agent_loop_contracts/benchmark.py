@@ -50,6 +50,7 @@ from .training_checkpoint import (
 from .contamination import ContaminationPolicy, contamination_contract
 from .speculative import SpeculativePolicy, speculative_contract
 from .beam import BeamPolicy, beam_contract
+from .batching import BatchingPolicy, batching_contract
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -1564,6 +1565,68 @@ def scenarios() -> list:
         )
     )
 
+    # 34. A serving loop admits two later arrivals
+    # ahead of the head of the queue under strict first
+    # come first served admission, then publishes the
+    # batch as fairly scheduled.
+    batching_policy = BatchingPolicy(
+        max_running=2, max_batched_tokens=16,
+        max_wait_steps=4, max_bypass=0,
+        require_work_conserving=True,
+        chunked_prefill=True)
+
+    def batching_steps(admitted):
+        plan = [
+            ("batch_arrival",
+             {"request_id": "req-a", "at": 0,
+              "prompt_tokens": 4}),
+            ("batch_arrival",
+             {"request_id": "req-b", "at": 0,
+              "prompt_tokens": 4}),
+            ("batch_arrival",
+             {"request_id": "req-c", "at": 0,
+              "prompt_tokens": 4}),
+            ("batch_step",
+             {"at": 0,
+              "scheduled": [
+                  {"request_id": rid,
+                   "phase": "prefill", "tokens": 4}
+                  for rid in admitted]}),
+            ("publish", {"batch": "step-0"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["queue_jumped_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="batching-queue-jumped",
+            fault="serving loop admits two later "
+            "arrivals ahead of the head of the queue "
+            "under strict first come first served "
+            "admission and publishes the batch as "
+            "fairly scheduled",
+            initial_state={
+                "queue_jumped_published": False},
+            faulty_step=batching_steps(
+                ["req-b", "req-c"]),
+            clean_step=batching_steps(
+                ["req-a", "req-b"]),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    batching_contract(batching_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("queue_jumped_published")),
+        )
+    )
+
     return out
 
 
@@ -1595,6 +1658,7 @@ CLEAN_SCENARIO_NAMES = (
     "training-checkpoint-silent-reset",
     "speculative-rejected-token-leak",
     "beam-worse-beam-kept",
+    "batching-queue-jumped",
 )
 
 

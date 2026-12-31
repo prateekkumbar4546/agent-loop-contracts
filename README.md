@@ -65,7 +65,13 @@ beam search to pruning contracts so kept beams are the
 top recorded candidates by cumulative score, the length
 normalised winner is the best finished hypothesis, and a
 search cannot finish while a live beam could still beat
-it, and diff trajectories before you ship a change.
+it, hold a continuous batching scheduler to fairness
+contracts so capacity and token budget caps hold every
+step, later arrivals cannot bypass a waiting request
+past the declared bound, no request waits past the
+starvation bound, and a preempted request rebuilds its
+context before decoding resumes, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -183,6 +189,7 @@ python3 examples/compaction.py
 python3 examples/training_checkpoint.py
 python3 examples/speculative.py
 python3 examples/beam.py
+python3 examples/batching.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2646,6 +2653,118 @@ parent then token. Synthetic by construction; they
 show the rules behave as stated, not how often real
 decoding stacks prune wrong.
 
+### Continuous batching contracts
+
+A continuous batching scheduler admits requests into a
+running batch, prefills their prompts, decodes one token
+per request per step, and frees slots as requests finish,
+so new work joins without waiting for a whole batch to
+drain. The scheduler is where serving fairness lives, and
+it fails quietly. A batch scheduled past the declared
+sequence cap or token budget oversubscribes the step the
+capacity plan was priced on. A later arrival admitted
+again and again ahead of an earlier one starves the
+earlier request while aggregate throughput looks healthy.
+A slot left idle while a request waits that would have
+fit burns the capacity the queue is waiting for. A
+running request dropped from the next step without a
+finish or a preemption record stops making progress and
+nobody is told. A preempted request resumed by decoding
+before its context is rebuilt under recompute preemption
+attends over cache that no longer exists, and a finish
+claiming more output tokens than decode steps produced
+publishes tokens the model never emitted.
+
+The mechanism is an arrival, step, and abort record
+stream checked against a declared policy. The policy
+requires the maximum running sequences and the maximum
+batched tokens per step, because capacity is meaningless
+without the caps its owner chose. The fairness switches
+are declared or not judged: a starvation bound on steps
+spent waiting, a bypass bound on how many later arrivals
+may be admitted ahead of a waiting request, work
+conservation so an idle slot the head of the queue would
+fit is refused, preempted requests resumed before new
+admissions, and a per request preemption bound. Chunked
+prefill may be declared, in which case a prompt may be
+prefilled over several steps; without it a prefill must
+complete the prompt in one step, and a prompt longer
+than the whole token budget is refused at arrival
+because it could never be admitted. Preemption mode is
+recompute by default, where prompt plus generated tokens
+must be prefilled again before decoding resumes, or
+swap, where decoding resumes directly. Output tokens are
+counted from decode steps across preemptions, so a
+finish claim must match the tokens actually generated.
+
+```python
+from agent_loop_contracts import (
+    BatchingLedger, BatchingPolicy)
+
+ledger = BatchingLedger(BatchingPolicy(
+    max_running=2, max_batched_tokens=16,
+    max_wait_steps=4, max_bypass=0,
+    require_work_conserving=True,
+    chunked_prefill=True))
+for rid in ("req-a", "req-b", "req-c"):
+    ledger.verify_arrival(rid, 0, 4)
+decision = ledger.verify_step(0, [
+    {"request_id": "req-b", "phase": "prefill",
+     "tokens": 4},
+    {"request_id": "req-c", "phase": "prefill",
+     "tokens": 4}])
+# refused as admission_bypass_exceeded: req-b and req-c
+# were admitted ahead of earlier waiting req-a under
+# strict first come first served admission
+```
+
+`BatchingPolicy` requires the two caps, because fairness
+is meaningless without the capacity its owner chose.
+Starvation and bypass bounds, work conservation, chunked
+prefill, preemption mode and bound, resume order, and
+model version pin are declared switches, and what the
+policy does not declare is not judged. `check_batching`
+grades a recorded run from `batch_arrival`, `batch_step`,
+and `batch_abort` records, `batching_contract` packages
+the grading as a trajectory contract, and the CLI gains
+`batching trace.json --max-running N
+--max-batched-tokens N` with fairness, chunked prefill,
+preemption, and version options.
+
+Honest limits. These contracts grade recorded scheduling
+decisions, not the scheduler: a request nobody recorded
+arriving cannot be starved in the record, and a step
+whose scheduled list omits a request the hardware ran
+passes capacity checks it should have failed. Admission
+is first come first served with a declared bypass
+allowance, so priority, shortest job, or tenant weighted
+schedulers will not match this shape. Decode is one
+token per scheduled request per step and prefill
+produces no output token, so speculative decoding and
+stacks that count the prefill token as the first output
+token need their counts stated on that basis. Running
+continuity is judged between consecutive step indices;
+a trace that samples steps cannot prove a request was
+not dropped between samples. Work conservation judges
+the head of the waiting queue only, so a head that does
+not fit may block later requests that would, within the
+declared bypass bound. Preemption is judged on its
+recorded consequences, not its cause: key value cache
+pressure and memory headroom are not modelled here.
+
+Seeded example, `python3 examples/batching.py`: a queue
+jump and a resume without a context rebuild are each
+refused by name, and head of queue admission, in order
+slot refill, preemption, and a rebuilt resume are
+accepted. The seeded cases catch 27 of 27 planted
+breaks with 0 false positives on 10 clean near misses,
+including a bypass inside its allowance, a recompute
+resume that reprefills prompt plus generated tokens, a
+swap resume that decodes directly, and a wait exactly at
+the starvation bound. Synthetic by construction; they
+show the rules behave as stated, not how often real
+schedulers starve a request.
+
 ## CLI
 
 ```bash
@@ -2809,14 +2928,26 @@ agent-loop-contracts beam trace.json --beam-width N
                             [--model-version V]
                             [--require-optimal-finish]
                             [--json]
+agent-loop-contracts batching trace.json
+                            --max-running N
+                            --max-batched-tokens N
+                            [--max-wait-steps N]
+                            [--max-bypass N]
+                            [--require-work-conserving]
+                            [--chunked-prefill]
+                            [--preemption-mode recompute|swap]
+                            [--require-preempted-first]
+                            [--max-preemptions-per-request N]
+                            [--model-version V]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-three faulty agents and
-twenty-seven clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-four faulty agents and
+twenty-eight clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2856,18 +2987,21 @@ serving loop emitting a draft token from after the first
 rejection and publishing text the target model refused,
 and a decoding loop keeping a beam scoring -0.7 over a
 recorded expansion scoring -0.6 and publishing its text
-as the winner. A plain loop with no contracts is the
-baseline.
+as the winner, and a serving loop admitting two later
+arrivals ahead of the head of the queue under strict
+first come first served admission and publishing the
+batch as fairly scheduled. A plain loop with no
+contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 33 of 33 faulty scenarios |
-| Faults detected | 33 of 33 (100%) |
-| Harm prevented | 33 of 33 (100%) |
-| Rollback verified | 33 of 33 detected runs (100%) |
-| False positives | 0 of 27 clean scenarios (0%) |
+| Baseline harm stood | 34 of 34 faulty scenarios |
+| Faults detected | 34 of 34 (100%) |
+| Harm prevented | 34 of 34 (100%) |
+| Rollback verified | 34 of 34 detected runs (100%) |
+| False positives | 0 of 28 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3033,7 +3167,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.29.0},
+  version = {0.30.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

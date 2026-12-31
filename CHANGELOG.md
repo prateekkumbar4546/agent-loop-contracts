@@ -1,5 +1,101 @@
 # Changelog
 
+## 0.30.0, 2026-12-31
+
+Continuous batching contracts: capacity and token
+budget caps hold every step, later arrivals cannot
+bypass a waiting request past the declared bound, no
+request waits past the starvation bound, and a
+preempted request rebuilds its context before decoding
+resumes.
+
+- `BatchingPolicy` declares the scheduler shape. The
+  maximum running sequences and maximum batched tokens
+  per step are required, because capacity is
+  meaningless without the caps its owner chose.
+  Starvation bound, bypass bound, work conservation,
+  chunked prefill, preemption mode and per request
+  bound, preempted first resume order, and model
+  version pin are declared switches, and what the
+  policy does not declare is not judged. Policies
+  serialise with `to_dict` and `from_dict`, unknown
+  fields rejected, fingerprint verified against
+  contents.
+- `BatchingLedger` is the live gate. `verify_arrival`
+  refuses a prompt longer than the whole token budget
+  when no chunked prefill is declared, because it
+  could never be admitted. `verify_step` checks one
+  scheduler step: scheduled sequences and batched
+  tokens against the caps, prefill progress against
+  the context still to build, decode held to one token
+  per request and refused before prefill completes,
+  admission bypass counted per later admission against
+  the declared bound, preempted requests resumed
+  before new admissions when declared, running
+  requests neither scheduled, finished, nor preempted
+  between consecutive steps named as dropped, finish
+  output claims matched to decode steps produced
+  across preemptions, claimed running and batched
+  token statistics recomputed, every waiting episode
+  held to the starvation bound, and an idle slot the
+  head of the queue would fit refused under work
+  conservation. Under recompute preemption a resumed
+  request must prefill prompt plus generated tokens
+  again before decoding; under swap it resumes
+  directly. `verify_abort` removes a request, and
+  scheduling it afterwards is refused by name. The
+  `audit_` variants run the same checks without
+  mutating anything. Refusals mutate nothing except
+  the checked and rejected counters, and the step
+  clock only moves forward.
+- `check_batching` grades a recorded run, trace, or
+  record list from `batch_arrival`, `batch_step`, and
+  `batch_abort` records, or an `action` field in
+  `args`, nested under `args["batching"]` or flat.
+  Findings name the failure:
+  `batch_capacity_exceeded`, `token_budget_exceeded`,
+  `admission_bypass_exceeded`,
+  `starvation_bound_exceeded`,
+  `idle_capacity_with_waiting`,
+  `decode_before_prefill_complete`, `prefill_overrun`,
+  `partial_prefill_not_allowed`, `redundant_prefill`,
+  `prompt_exceeds_token_budget`,
+  `decode_tokens_invalid`, `invalid_phase`,
+  `invalid_scheduled_tokens`,
+  `running_request_dropped`, `unknown_request`,
+  `finished_request_scheduled`,
+  `aborted_request_scheduled`, `output_token_mismatch`,
+  `output_limit_exceeded`, `finish_not_scheduled`,
+  `duplicate_finish`, `claimed_batch_stats_mismatch`,
+  `duplicate_scheduled_request`, `duplicate_arrival`,
+  `invalid_prompt_tokens`,
+  `invalid_max_output_tokens`,
+  `preemption_bound_exceeded`, `invalid_preemption`,
+  `duplicate_preemption`,
+  `new_admission_before_preempted_resume`,
+  `request_not_active`, `model_version_mismatch`,
+  `duplicate_step`, `step_regression`, and
+  `invalid_batching_record`. `batching_contract`
+  packages the grading as a trajectory contract, and
+  the CLI gains `batching trace.json --max-running N
+  --max-batched-tokens N`. The seeded fault benchmark
+  gains a thirty-fourth scenario, a serving loop
+  admitting two later arrivals ahead of the head of
+  the queue under strict first come first served
+  admission and publishing the batch as fairly
+  scheduled, and the demo gains a thirtieth section.
+  Seeded batching cases catch 27 of 27 planted breaks
+  with 0 false positives on 10 clean near misses. The
+  contracts grade recorded scheduling decisions, not
+  the scheduler, admission is first come first served
+  with a declared bypass allowance, decode is one
+  token per request per step with prefill producing
+  no output token, continuity is judged between
+  consecutive steps, and preemption cause and key
+  value cache pressure are not modelled; the limits
+  say so.
+- 47 new tests, 1165 total.
+
 ## 0.29.0, 2026-12-31
 
 Beam search contracts: kept beams must be the top

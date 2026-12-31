@@ -82,7 +82,14 @@ match the recorded counts. Hold beam search to pruning
 contracts, so kept beams are the top recorded candidates
 by cumulative score, the length normalised winner is the
 best finished hypothesis, and a search cannot finish
-while a live beam could still beat it. Diff trajectories
+while a live beam could still beat it. Hold a continuous
+batching scheduler to fairness contracts, so capacity and
+token budget caps hold every step, later arrivals cannot
+bypass a waiting request past the declared bound, no
+request waits past the starvation bound, an idle slot the
+head of the queue would fit is refused, and a preempted
+request rebuilds its context before decoding resumes.
+Diff trajectories
 before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -424,6 +431,17 @@ from .beam import (
     evaluate_beam,
     seeded_beam_cases,
 )
+from .batching import (
+    BatchingDecision,
+    BatchingFinding,
+    BatchingLedger,
+    BatchingPolicy,
+    BatchingReport,
+    batching_contract,
+    check_batching,
+    evaluate_batching,
+    seeded_batching_cases,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -455,7 +473,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.29.0"
+__version__ = "0.30.0"
 
 __all__ = [
     "__version__",
@@ -660,6 +678,15 @@ __all__ = [
     "evaluate_beam",
     "seeded_beam_cases",
     "beam_contract",
+    "BatchingDecision",
+    "BatchingFinding",
+    "BatchingLedger",
+    "BatchingPolicy",
+    "BatchingReport",
+    "check_batching",
+    "evaluate_batching",
+    "seeded_batching_cases",
+    "batching_contract",
     "check_speculative",
     "evaluate_speculative",
     "seeded_speculative_cases",
