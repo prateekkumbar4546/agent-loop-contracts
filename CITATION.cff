@@ -62,18 +62,22 @@ abstract: >-
   holds a training resume to its checkpoint manifest so
   optimiser, schedule, data cursor, partial gradient
   accumulation, scaler, and RNG state match the recorded
-  step exactly instead of silently resetting, and diffs
-  agent trajectories.
+  step exactly instead of silently resetting, holds
+  speculative decoding to verification contracts so
+  tokens after the first rejection cannot leak into the
+  output, rejected KV entries are rolled back, and
+  claimed acceptance rates match the recorded counts,
+  and diffs agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.27.0
+version: 0.28.0
 repository-code: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 url: "https://github.com/prateekkumbar4546/agent-loop-contracts"
-date-released: 2026-12-30
+date-released: 2026-12-31
 license: MIT
 keywords:
   - agents

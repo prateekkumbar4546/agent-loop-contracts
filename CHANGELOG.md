@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.28.0, 2026-12-31
+
+Speculative decoding contracts: a draft token from
+after the first rejection cannot leak into the output,
+rejected KV entries cannot stay in the cache to be
+attended to, and a claimed acceptance rate cannot
+disagree with the recorded counts.
+
+- `SpeculativePolicy` declares the decoding shape. The
+  maximum draft length is required, because an
+  acceptance rate is meaningless without the run length
+  its owner chose. Draft and target version pins,
+  temperature and top p pins, vocabulary size, end of
+  sequence token, a cumulative acceptance rate floor
+  with its evidence threshold, and claim tolerance are
+  declared switches, and what the policy does not
+  declare is not judged. Policies serialise with
+  `to_dict` and `from_dict`, unknown fields rejected,
+  fingerprint verified against contents.
+- `SpeculativeLedger` is the live gate. `verify_round`
+  checks one verification round: the emitted run starts
+  with exactly the accepted draft prefix and carries
+  exactly one further token, the correction after a
+  rejection or the bonus after a full accept, unless
+  the sequence finished on the accepted prefix; under
+  greedy decoding the correction cannot repeat the
+  rejected token, while under sampling it may; the
+  retained KV length is the length before plus the
+  accepted count, the rolled back count is the rejected
+  suffix, and the next round on the sequence starts
+  from the length before plus the emitted count;
+  claimed acceptance rate and tokens per target forward
+  are recomputed from the counts. `audit_round` runs
+  the same check without mutating anything. Refusals
+  mutate nothing except the checked and rejected
+  counters, totals count accepted rounds only, and the
+  step clock only moves forward.
+- `check_speculative` grades a recorded run, trace, or
+  record list from `speculative_round` records, or an
+  `action` field in `args`, nested under
+  `args["speculative"]` or flat. Findings name the
+  failure: `draft_length_exceeded`,
+  `accepted_exceeds_draft`, `emitted_prefix_mismatch`,
+  `tokens_after_rejection`,
+  `missing_correction_or_bonus`,
+  `emitted_shorter_than_accepted`,
+  `greedy_correction_equals_rejected`,
+  `kv_retained_mismatch`, `kv_rollback_mismatch`,
+  `kv_continuity_mismatch`, `draft_version_mismatch`,
+  `target_version_mismatch`, `temperature_mismatch`,
+  `top_p_mismatch`,
+  `claimed_acceptance_rate_mismatch`,
+  `claimed_tokens_per_forward_mismatch`,
+  `token_out_of_vocab`, `invalid_token`, `eos_not_last`,
+  `eos_without_finish`, `sequence_finished`,
+  `duplicate_round_id`, `step_regression`,
+  `acceptance_rate_below_floor`, and
+  `invalid_speculative_record`. `speculative_contract`
+  packages the grading as a trajectory contract, and
+  the CLI gains `speculative trace.json
+  --max-draft-tokens N`. The seeded fault benchmark
+  gains a thirty-second scenario, a serving loop
+  emitting a draft token from after the first rejection
+  and publishing text the target model refused, and the
+  demo gains a twenty-eighth section. Seeded
+  speculative cases catch 20 of 20 planted breaks with
+  0 false positives on 8 clean near misses. The
+  contracts grade recorded token ids and counts, not
+  logits, tree shaped drafts are out of scope, and
+  tokens per target forward is checked as arithmetic
+  rather than measured latency; the limits say so.
+- 37 new tests, 1082 total.
+
 ## 0.27.0, 2026-12-30
 
 Training checkpoint fidelity contracts: a training

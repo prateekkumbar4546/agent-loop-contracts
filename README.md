@@ -56,8 +56,12 @@ before the loop continues from it, hold a training resume
 to its checkpoint manifest so optimiser, learning rate
 schedule, data cursor, partial gradient accumulation,
 scaler, and RNG state match the recorded step exactly
-instead of silently resetting, and diff trajectories
-before you ship a change.
+instead of silently resetting, hold speculative
+decoding to verification contracts so tokens after the
+first rejection cannot leak into the output, rejected
+KV entries are rolled back instead of attended to, and
+claimed acceptance rates match the recorded counts, and
+diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -173,6 +177,7 @@ python3 examples/reward_drift.py
 python3 examples/contamination.py
 python3 examples/compaction.py
 python3 examples/training_checkpoint.py
+python3 examples/speculative.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2428,6 +2433,96 @@ gradients, and undeclared bounds passing unjudged.
 Synthetic by construction; they show the rules behave
 as stated, not how often real resumes silently reset.
 
+### Speculative decoding contracts
+
+Speculative decoding lets a small draft model propose a
+run of tokens that a larger target model verifies in one
+forward pass. The target accepts a prefix of the draft,
+rejects the first token it disagrees with, and emits one
+correction token in its place, or one bonus token when
+the whole draft is accepted. Done correctly the output
+matches what the target would have produced alone, only
+faster. Done incorrectly it quietly becomes a different
+sampler: tokens after the first rejection leak into the
+output, the accepted prefix is altered on its way out,
+the KV cache keeps entries for rejected tokens so later
+positions attend to text that was never emitted, a bonus
+token is claimed on a partly rejected round, or the
+acceptance rate in the serving report is computed from
+the draft length instead of the accepted count. A draft
+or target model swapped mid deployment, or a temperature
+that drifts from the declared settings, changes the
+output distribution while the speedup claim stays put.
+
+The mechanism is a per round verification record checked
+against a declared policy. The emitted run must start
+with exactly the accepted draft prefix and carry exactly
+one further token, the correction after a rejection or
+the bonus after a full accept, unless the sequence
+finished on the accepted prefix itself. Under greedy
+decoding the correction cannot equal the rejected draft
+token, because a target whose top choice matched the
+draft would have accepted it; under sampling it may, and
+the rule follows the declared temperature. The retained
+KV length after verification must be the length before
+plus the accepted count, and the next round on the same
+sequence must start from the length before plus the
+emitted count, once the correction or bonus token has
+been processed. Claimed acceptance rates and tokens per
+target forward are recomputed from the recorded counts.
+
+```python
+from agent_loop_contracts import (
+    SpeculativeLedger, SpeculativePolicy)
+
+ledger = SpeculativeLedger(SpeculativePolicy(
+    max_draft_tokens=5, temperature=0.0))
+decision = ledger.verify_round(
+    "round-1", 0, "seq-1", [11, 12, 13, 14], 2,
+    [11, 12, 99, 14], 40, kv_retained_length=42,
+    kv_rolled_back=2, temperature=0.0)
+# refused as tokens_after_rejection: token 14 sat after
+# the rejection at position 2 and cannot be emitted
+```
+
+`SpeculativePolicy` requires the maximum draft length,
+because an acceptance rate is meaningless without the run
+length its owner chose. Draft and target version pins,
+temperature and top p pins, vocabulary size, end of
+sequence token, and a cumulative acceptance rate floor
+are declared switches, and what the policy does not
+declare is not judged. `check_speculative` grades a
+recorded run from `speculative_round` records,
+`speculative_contract` packages the grading as a
+trajectory contract, and the CLI gains
+`speculative trace.json --max-draft-tokens N` with
+version, sampling, vocabulary, and floor options.
+
+Honest limits. These contracts grade recorded token ids
+and counts, not logits. A round whose prefix, emitted
+run, and KV lengths are internally consistent passes
+even if the target never actually verified the draft,
+because nothing here can see the verification itself.
+The acceptance floor is a serving health bound, not a
+correctness proof. Tree shaped drafts are out of scope;
+one linear draft run per round is the shape checked.
+Nothing here measures wall clock speedup, which depends
+on hardware, batching, and draft cost. Tokens per target
+forward is the derivable part of a speedup claim, and it
+is checked as arithmetic, not as latency.
+
+Seeded example, `python3 examples/speculative.py`: a
+token after the rejection, rejected KV entries kept, and
+an inflated acceptance claim are each refused by name,
+and a faithful round is accepted with its rate measured
+at 0.50. The seeded cases catch 20 of 20 planted breaks
+with 0 false positives on 8 clean near misses, including
+an empty draft, a sampling correction that repeats the
+rejected token, and a sequence finishing on the accepted
+end of sequence token. Synthetic by construction; they
+show the rules behave as stated, not how often real
+serving stacks leak rejected tokens.
+
 ## CLI
 
 ```bash
@@ -2574,14 +2669,23 @@ agent-loop-contracts training-checkpoint trace.json
                             [--data-samples-per-micro-step N]
                             [--lr-steps-per-global-step N]
                             [--allow-extra-parts] [--json]
+agent-loop-contracts speculative trace.json
+                            --max-draft-tokens N
+                            [--draft-version V]
+                            [--target-version V]
+                            [--temperature X] [--top-p X]
+                            [--vocab-size N] [--eos-token N]
+                            [--min-acceptance-rate X]
+                            [--min-draft-tokens-for-rate N]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-one faulty agents and
-twenty-five clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-two faulty agents and
+twenty-six clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2616,18 +2720,20 @@ into a summary that drops a pinned constraint and then
 refunding without the approval it required, and a
 training run resuming from a checkpoint taken partway
 through gradient accumulation with the optimiser state
-silently reset and the partial gradients dropped.
+silently reset and the partial gradients dropped, and a
+serving loop emitting a draft token from after the first
+rejection and publishing text the target model refused.
 A plain loop with no contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 31 of 31 faulty scenarios |
-| Faults detected | 31 of 31 (100%) |
-| Harm prevented | 31 of 31 (100%) |
-| Rollback verified | 31 of 31 detected runs (100%) |
-| False positives | 0 of 25 clean scenarios (0%) |
+| Baseline harm stood | 32 of 32 faulty scenarios |
+| Faults detected | 32 of 32 (100%) |
+| Harm prevented | 32 of 32 (100%) |
+| Rollback verified | 32 of 32 detected runs (100%) |
+| False positives | 0 of 26 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -2748,6 +2854,13 @@ for evals on your own workload. The benchmark code is in
   a consistently wrong manifest passes; part names,
   checksums, and the fresh flag are trusted as recorded,
   and undeclared arithmetic bounds pass unjudged.
+- Speculative decoding contracts grade recorded token
+  ids and counts, not logits, so an internally
+  consistent round passes even if the target never
+  verified the draft. Tree shaped drafts are out of
+  scope, the acceptance floor is a health bound rather
+  than a correctness proof, and tokens per target
+  forward is arithmetic, not measured latency.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -2759,7 +2872,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1045 tests, standard library only, no network.
+1082 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -2778,7 +2891,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.27.0},
+  version = {0.28.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

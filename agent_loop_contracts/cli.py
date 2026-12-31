@@ -27,6 +27,7 @@ Commands:
   contamination grade a trace for eval contamination rules
   compaction grade a trace for context compaction fidelity rules
   training-checkpoint grade a trace for training checkpoint resume rules
+  speculative grade a trace for speculative decoding verification rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -96,6 +97,11 @@ from .training_checkpoint import (
     TrainingCheckpointLedger,
     TrainingCheckpointPolicy,
     check_training_checkpoint,
+)
+from .speculative import (
+    SpeculativeLedger,
+    SpeculativePolicy,
+    check_speculative,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -852,6 +858,32 @@ def _demo() -> int:
     print("the checkpoint manifest exactly.")
     print("See examples/training_checkpoint.py.")
     print()
+    print("Demo 28: a rejected draft token leaks out")
+    print("-" * 60)
+    gate = SpeculativeLedger(SpeculativePolicy(
+        max_draft_tokens=5, temperature=0.0))
+    refused = gate.verify_round(
+        "round-1", 0, "seq-1", [11, 12, 13, 14], 2,
+        [11, 12, 99, 14], 40, kv_retained_length=42,
+        kv_rolled_back=2, temperature=0.0)
+    print("token after rejection: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    accepted = gate.verify_round(
+        "round-2", 1, "seq-1", [11, 12, 13, 14], 2,
+        [11, 12, 99], 40, kv_retained_length=42,
+        kv_rolled_back=2, temperature=0.0,
+        claimed_acceptance_rate=0.5)
+    print("faithful round: allowed=%s [%s] accepted %d "
+          "of %d, rate %.2f"
+          % (accepted.allowed, accepted.kind,
+             accepted.accepted, accepted.proposed,
+             accepted.acceptance_rate))
+    print()
+    print("Accepted prefix plus one correction or bonus")
+    print("token, rejected KV entries rolled back, and")
+    print("claimed rates recomputed from the counts.")
+    print("See examples/speculative.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1399,6 +1431,27 @@ def _training_checkpoint(trace_path, args) -> int:
         **policy_kwargs)
     report = check_training_checkpoint(
         _load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _speculative(trace_path, args) -> int:
+    policy = SpeculativePolicy(
+        max_draft_tokens=args.max_draft_tokens,
+        draft_version=args.draft_version,
+        target_version=args.target_version,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        vocab_size=args.vocab_size,
+        eos_token=args.eos_token,
+        min_acceptance_rate=args.min_acceptance_rate,
+        min_draft_tokens_for_rate=(
+            args.min_draft_tokens_for_rate))
+    report = check_speculative(_load_json(trace_path), policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -2153,6 +2206,48 @@ def main(argv=None) -> int:
     checkpoint_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    speculative_parser = sub.add_parser(
+        "speculative",
+        help="grade a trace for speculative decoding "
+        "verification rules",
+    )
+    speculative_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    speculative_parser.add_argument(
+        "--max-draft-tokens", type=int, required=True,
+        help="longest draft run one round may propose")
+    speculative_parser.add_argument(
+        "--draft-version",
+        help="pin the draft model version every round "
+        "must name")
+    speculative_parser.add_argument(
+        "--target-version",
+        help="pin the target model version every round "
+        "must name")
+    speculative_parser.add_argument(
+        "--temperature", type=float,
+        help="pin the sampling temperature; zero also "
+        "enables the greedy correction rule")
+    speculative_parser.add_argument(
+        "--top-p", type=float,
+        help="pin the top p sampling setting")
+    speculative_parser.add_argument(
+        "--vocab-size", type=int,
+        help="bound token ids below this vocabulary size")
+    speculative_parser.add_argument(
+        "--eos-token", type=int,
+        help="end of sequence token, legal only last in "
+        "a finished round")
+    speculative_parser.add_argument(
+        "--min-acceptance-rate", type=float,
+        help="cumulative acceptance rate floor")
+    speculative_parser.add_argument(
+        "--min-draft-tokens-for-rate", type=int, default=20,
+        help="draft tokens required before the floor is "
+        "judged (default 20)")
+    speculative_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2213,6 +2308,8 @@ def main(argv=None) -> int:
             return _compaction(args.trace, args)
         if args.command == "training-checkpoint":
             return _training_checkpoint(args.trace, args)
+        if args.command == "speculative":
+            return _speculative(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

@@ -74,8 +74,11 @@ become the context the loop continues from. Hold a
 training resume
 to its checkpoint manifest, so optimiser, schedule, data
 cursor, partial accumulation, scaler, and RNG state match
-the recorded step exactly instead of silently resetting.
-Diff trajectories before shipping a change.
+the recorded step exactly instead of silently resetting. Hold speculative
+decoding to verification contracts, so tokens after the
+first rejection cannot leak into the output, rejected KV
+entries are rolled back, and claimed acceptance rates
+match the recorded counts. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -405,6 +408,17 @@ from .training_checkpoint import (
     seeded_training_checkpoint_cases,
     training_checkpoint_contract,
 )
+from .speculative import (
+    SpeculativeDecision,
+    SpeculativeFinding,
+    SpeculativeLedger,
+    SpeculativePolicy,
+    SpeculativeReport,
+    check_speculative,
+    evaluate_speculative,
+    seeded_speculative_cases,
+    speculative_contract,
+)
 from .reservation import (
     Reservation,
     ReservationDecision,
@@ -425,7 +439,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.27.0"
+__version__ = "0.28.0"
 
 __all__ = [
     "__version__",
@@ -531,6 +545,11 @@ __all__ = [
     "TrainingCheckpointLedger",
     "TrainingCheckpointPolicy",
     "TrainingCheckpointReport",
+    "SpeculativeDecision",
+    "SpeculativeFinding",
+    "SpeculativeLedger",
+    "SpeculativePolicy",
+    "SpeculativeReport",
     "RewardScore",
     "RewardWindow",
     "FuzzFinding",
@@ -621,6 +640,10 @@ __all__ = [
     "evaluate_contamination",
     "seeded_compaction_cases",
     "seeded_contamination_cases",
+    "check_speculative",
+    "evaluate_speculative",
+    "seeded_speculative_cases",
+    "speculative_contract",
     "check_training_checkpoint",
     "evaluate_training_checkpoint",
     "seeded_training_checkpoint_cases",
