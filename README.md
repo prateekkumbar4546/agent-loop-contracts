@@ -2650,7 +2650,22 @@ python3 -m unittest discover -s tests
 
 ## Citation
 
-If this library helps your work, please cite it. See `CITATION.cff`.
+If this software helps your work, please cite it:
+
+```bibtex
+@software{agentloopcontracts2026,
+  author = {Kumbar, Prateek Kumar},
+  title = {agent-loop-contracts: contracts for agent loops},
+  version = {0.26.0},
+  year = {2026},
+  url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
+}
+```
+
+Author record: [ORCID 0009-0004-3194-6672](https://orcid.org/0009-0004-3194-6672).
+Citation metadata is also in `CITATION.cff`, which GitHub renders as a
+cite-this-repository panel.
+
 
 ## License
 

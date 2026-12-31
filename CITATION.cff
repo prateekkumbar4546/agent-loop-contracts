@@ -67,6 +67,8 @@ authors:
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
 version: 0.26.0
+repository-code: "https://github.com/prateekkumbar4546/agent-loop-contracts"
+url: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 date-released: 2026-12-30
 license: MIT
 keywords:
