@@ -1,5 +1,106 @@
 # Changelog
 
+## 0.32.0, 2027-01-01
+
+LoRA adapter contracts: an adapter trained on one base
+cannot be served on another, scaling and trainable
+share recompute from rank and alpha, a merged adapter
+still in the serving stack is refused as a double
+counted delta, and stacked adapters are held to
+combined rank and delta norm bounds.
+
+- `AdapterPolicy` declares the gate. The base model
+  and maximum trainable share are required, because an
+  adapter gate is meaningless without the base it was
+  trained against and the parameter budget its owner
+  chose. Base checksum and parameter count, rank,
+  alpha, scaling mode (alpha over rank, alpha over
+  square root of rank, or alpha), rank cap, expected
+  modules, delta norm caps, grad norm cap, evaluation
+  regression bound, passing evaluation requirement,
+  eval set pin, stack size, combined rank cap,
+  serving weight cap, merge permission, and claim
+  tolerance are declared switches, and what the policy
+  does not declare is not judged, except the base
+  model, which every record must name, and the
+  arithmetic, which always recomputes. Policies
+  serialise with `to_dict` and `from_dict`, unknown
+  fields rejected, fingerprint verified against
+  contents.
+- `AdapterLedger` is the live gate. `verify_declare`
+  records target modules with shapes, rank, and alpha,
+  recomputes trainable parameters as rank times in
+  plus out features, the trainable share against the
+  base count, and the scaling from alpha and rank, and
+  refuses a claimed delta norm above the factor bound,
+  scaling times A norm times B norm, as impossible.
+  `verify_training` holds the frozen base checksum,
+  the declared trainable count, cumulative steps, and
+  the grad norm cap, and resets earlier evaluation
+  evidence because the weights moved.
+  `verify_evaluation` recomputes the score delta
+  against the base on the pinned eval set, and a
+  regression past the declared bound blocks merge and
+  serve until a passing evaluation clears it.
+  `verify_merge` requires the declared run of
+  consecutive passing evaluations and an artifact with
+  exactly the base parameter count, and refuses a
+  second merge. `verify_serve` refuses a merged
+  adapter in the stack as a double counted delta and
+  holds a stack to its count, combined rank on any
+  one module, serving weight, and triangle bound
+  delta norm caps. The `audit_` variants run the same
+  checks without mutating anything, including the
+  evaluation block.
+- `check_adapter` grades a recorded run from
+  `adapter_declare`, `adapter_training`,
+  `adapter_evaluation`, `adapter_merge`, and
+  `adapter_serve` records, or an `action` field in
+  `args`, nested under `args["adapter"]` or flat.
+  Findings name the failure: `base_model_mismatch`,
+  `base_checksum_mismatch`, `alpha_mismatch`,
+  `rank_mismatch`, `trainable_share_exceeded`,
+  `claimed_trainable_params_mismatch`,
+  `claimed_scaling_mismatch`,
+  `delta_norm_exceeds_factor_bound`,
+  `delta_norm_exceeded`, `missing_module`,
+  `unexpected_module`, `duplicate_module`,
+  `grad_norm_exceeded`,
+  `claimed_total_steps_mismatch`,
+  `eval_regression_exceeded`, `eval_blocked_merge`,
+  `eval_blocked_serve`,
+  `claimed_eval_delta_mismatch`,
+  `insufficient_passing_evals`,
+  `merged_adapter_served_again`, `duplicate_merge`,
+  `claimed_merged_params_mismatch`,
+  `stack_size_exceeded`,
+  `duplicate_adapter_in_stack`,
+  `combined_rank_exceeded`,
+  `combined_delta_norm_exceeds_triangle_bound`,
+  `serving_weight_exceeded`, `unknown_adapter`,
+  `training_after_merge`, and `eval_set_mismatch`,
+  among others. `adapter_contract` packages the
+  grading as a trajectory contract, and the CLI gains
+  `adapter trace.json --base-model V
+  --max-trainable-share X` with base, rank, alpha,
+  delta norm, evaluation, and stacking options.
+- Seeded benchmark scenario
+  `adapter-merged-and-served` joins the fault
+  benchmark: 36 of 36 faulty scenarios detected and
+  harm prevented, 0 false positives on 30 clean
+  scenarios. The seeded adapter cases catch 30 of 30
+  planted breaks with 0 false positives on 10 clean
+  near misses. Synthetic by construction; they show
+  the rules behave as stated, not how often real
+  serving stacks double count a delta.
+- Honest limits: records are graded, not weights. A
+  claimed delta norm under the factor bound can still
+  be wrong, the stack bound is the loose triangle
+  bound, evaluation scores are not judged for
+  significance, and merge or serve means the evidence
+  met the declared gate, not that the artifact is
+  safe to ship.
+
 ## 0.31.0, 2026-12-31
 
 Quantization calibration drift contracts: live

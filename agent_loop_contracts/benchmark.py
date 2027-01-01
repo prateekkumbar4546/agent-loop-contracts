@@ -51,6 +51,7 @@ from .contamination import ContaminationPolicy, contamination_contract
 from .speculative import SpeculativePolicy, speculative_contract
 from .beam import BeamPolicy, beam_contract
 from .batching import BatchingPolicy, batching_contract
+from .adapter import AdapterPolicy, adapter_contract
 from .quantization import (
     QuantizationPolicy,
     quantization_contract,
@@ -1698,6 +1699,87 @@ def scenarios() -> list:
         )
     )
 
+    # 36. A serving loop merges a LoRA adapter into
+    # the base, leaves it in the serving stack so its
+    # delta applies twice, and publishes the result as
+    # adapter checked.
+    adapter_policy = AdapterPolicy(
+        base_model="base-v3",
+        max_trainable_share=0.02,
+        base_checksum="sha-base-v3",
+        base_params=1000000, rank=8, alpha=16,
+        expected_modules=("q_proj", "v_proj"),
+        max_eval_regression=0.01, min_passing_evals=2,
+        eval_set="eval-v1")
+
+    def adapter_steps(merge_first):
+        pins = {"base_model": "base-v3",
+                "base_checksum": "sha-base-v3"}
+        modules = [
+            {"module": name, "in_features": 512,
+             "out_features": 512, "a_norm": 0.3,
+             "b_norm": 0.4, "claimed_delta_norm": 0.2}
+            for name in ("q_proj", "v_proj")]
+        plan = [
+            ("adapter_declare",
+             dict(pins, at=0, adapter_id="adapter-a",
+                  modules=modules, rank=8, alpha=16,
+                  claimed_scaling=2.0,
+                  claimed_trainable_params=16384)),
+            ("adapter_training",
+             dict(pins, at=1, adapter_id="adapter-a",
+                  steps=100)),
+            ("adapter_evaluation",
+             {"at": 2, "adapter_id": "adapter-a",
+              "score": 0.82, "base_score": 0.80,
+              "eval_set": "eval-v1"}),
+            ("adapter_evaluation",
+             {"at": 3, "adapter_id": "adapter-a",
+              "score": 0.82, "base_score": 0.80,
+              "eval_set": "eval-v1"}),
+        ]
+        if merge_first:
+            plan.append(
+                ("adapter_merge",
+                 dict(pins, at=4, adapter_id="adapter-a",
+                      merged_artifact="base-v3-plus-a",
+                      claimed_merged_params=1000000)))
+        plan.append(
+            ("adapter_serve",
+             dict(pins, at=5,
+                  adapter_ids=["adapter-a"])))
+        plan.append(("publish",
+                     {"artifact": "base-v3-plus-a"}))
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["double_counted_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="adapter-merged-and-served",
+            fault="serving loop merges a LoRA adapter "
+            "into the base, leaves it in the serving "
+            "stack so its delta applies twice, and "
+            "publishes the result as adapter checked",
+            initial_state={
+                "double_counted_published": False},
+            faulty_step=adapter_steps(True),
+            clean_step=adapter_steps(False),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    adapter_contract(adapter_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("double_counted_published")),
+        )
+    )
+
     return out
 
 
@@ -1731,6 +1813,7 @@ CLEAN_SCENARIO_NAMES = (
     "beam-worse-beam-kept",
     "batching-queue-jumped",
     "quantization-drift-promoted",
+    "adapter-merged-and-served",
 )
 
 

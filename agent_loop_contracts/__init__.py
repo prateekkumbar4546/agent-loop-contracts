@@ -93,7 +93,13 @@ Hold a quantized artifact to calibration drift contracts,
 so live saturation past the calibrated clip range, a
 scale refit with no recalibration on record, a layer
 dropped from the drift report, and a promotion after a
-breach are refused instead of shipped. Diff trajectories
+breach are refused instead of shipped. Hold a LoRA
+adapter to adapter contracts, so an adapter trained on
+one base cannot be served on another, scaling and
+trainable share recompute from rank and alpha, a merged
+adapter still in the serving stack is refused as a
+double counted delta, and stacked adapters are held to
+combined rank and delta norm bounds. Diff trajectories
 before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -457,6 +463,18 @@ from .quantization import (
     quantization_contract,
     seeded_quantization_cases,
 )
+from .adapter import (
+    AdapterDecision,
+    AdapterFinding,
+    AdapterLedger,
+    AdapterPolicy,
+    AdapterReport,
+    adapter_contract,
+    adapter_scaling,
+    check_adapter,
+    evaluate_adapter,
+    seeded_adapter_cases,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -488,7 +506,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.31.0"
+__version__ = "0.32.0"
 
 __all__ = [
     "__version__",
@@ -702,11 +720,21 @@ __all__ = [
     "evaluate_batching",
     "seeded_batching_cases",
     "batching_contract",
+    "AdapterDecision",
+    "AdapterFinding",
+    "AdapterLedger",
+    "AdapterPolicy",
+    "AdapterReport",
     "QuantizationDecision",
     "QuantizationFinding",
     "QuantizationLedger",
     "QuantizationPolicy",
     "QuantizationReport",
+    "adapter_contract",
+    "adapter_scaling",
+    "check_adapter",
+    "evaluate_adapter",
+    "seeded_adapter_cases",
     "check_quantization",
     "evaluate_quantization",
     "seeded_quantization_cases",

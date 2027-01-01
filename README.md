@@ -74,7 +74,12 @@ context before decoding resumes, hold a quantized artifact to
 calibration drift contracts so live saturation past the calibrated clip
 range, a scale refit with no recalibration on record, a layer dropped
 from the drift report, and a promotion after a breach are refused
-instead of shipped, and diff trajectories before you ship a change.
+instead of shipped, hold a LoRA adapter to adapter contracts so an
+adapter trained on one base cannot be served on another, scaling and
+trainable share recompute from rank and alpha, a merged adapter still
+in the serving stack is refused as a double counted delta, and stacked
+adapters are held to combined rank and delta norm bounds, and diff
+trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -194,6 +199,7 @@ python3 examples/speculative.py
 python3 examples/beam.py
 python3 examples/batching.py
 python3 examples/quantization.py
+python3 examples/adapter.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2863,6 +2869,105 @@ cap, a recalibration with a reason, and a clip narrower than the
 representable range. Synthetic by construction; they show the rules
 behave as stated, not how often real serving stacks drift.
 
+### LoRA adapter contracts
+
+A low rank adapter is a small set of matrices trained against a frozen
+base model, then either served beside the base or merged into it. The
+failures are quiet and they compound. An adapter trained against one
+base checkpoint gets served on another with the same shape, so every
+matrix loads and the arithmetic is still wrong. The scaling factor is
+recomputed from alpha and rank at load time, so a config that quietly
+changes either one rescales the update the model actually receives. A
+merged adapter stays in the serving stack, so its delta is applied
+twice, once folded into the weights and once again at inference. Two
+adapters that were each evaluated alone get stacked on the same
+modules, and their combined rank and delta norm were never checked
+against anything. And the trainable parameter share in the run summary
+is whatever the training script claimed, not what the declared modules
+add up to.
+
+The mechanism is a declare, training, evaluation, merge, and serve
+record stream checked against a declared policy. The policy requires
+the base model and the maximum trainable share, because an adapter
+gate is meaningless without the base it was trained against and the
+parameter budget its owner chose. Declaration records the target
+modules with their shapes, rank, and alpha. Trainable parameters are
+recomputed as rank times in plus out features per module, the share
+is recomputed against the base parameter count, and the scaling is
+recomputed from alpha and rank under the declared scaling mode. A
+claimed delta norm must fit under the factor bound, scaling times the
+A norm times the B norm, because no product of those two matrices can
+have a larger Frobenius norm. Training records must name the same
+frozen base checksum, and new training resets earlier evaluation
+evidence because the weights moved. Evaluation records carry the
+adapter score and the base score on the same set, the delta is
+recomputed, and a regression past the declared bound blocks merge and
+serve until a later evaluation passes. Merge requires the declared
+run of consecutive passing evaluations and folds the adapter into an
+artifact with exactly the base parameter count. Serving a merged
+adapter again is refused as a double counted delta. Serving several
+adapters at once is a stack: the count, the combined rank on any one
+module, each serving weight, and the combined delta norm under the
+triangle bound are all held to declared bounds, and a claimed
+combined norm above the triangle bound is refused as impossible.
+
+```python
+from agent_loop_contracts import AdapterLedger, AdapterPolicy
+
+ledger = AdapterLedger(AdapterPolicy(
+    base_model="base-v3", max_trainable_share=0.02,
+    base_checksum="sha-base-v3", base_params=1000000,
+    rank=8, alpha=16, min_passing_evals=2))
+ledger.verify_declare(0, "adapter-a", [
+    {"module": "q_proj", "in_features": 512,
+     "out_features": 512, "a_norm": 0.3, "b_norm": 0.4,
+     "claimed_delta_norm": 0.2},
+    {"module": "v_proj", "in_features": 512,
+     "out_features": 512, "a_norm": 0.3, "b_norm": 0.4,
+     "claimed_delta_norm": 0.2}],
+    rank=8, alpha=16, base_model="base-v3",
+    base_checksum="sha-base-v3")
+# after training and two passing evaluations, merging
+# and then serving the same adapter is refused as
+# merged_adapter_served_again: its delta would apply
+# twice
+```
+
+`AdapterPolicy` requires the base model and trainable share cap. Base
+checksum and parameter count, rank, alpha, scaling mode, expected
+modules, delta norm caps, grad norm cap, evaluation regression bound,
+passing evaluation requirement, eval set pin, stack size, combined
+rank, serving weight cap, and merge permission are declared switches,
+and what the policy does not declare is not judged, except the base
+model, which every record must name, and the arithmetic, which always
+recomputes. `check_adapter` grades a recorded run from
+`adapter_declare`, `adapter_training`, `adapter_evaluation`,
+`adapter_merge`, and `adapter_serve` records, `adapter_contract`
+packages the grading as a trajectory contract, and the CLI gains
+`adapter trace.json --base-model V --max-trainable-share X` with base,
+rank, alpha, delta norm, evaluation, and stacking options.
+
+Honest limits. These contracts grade recorded shapes, ranks, norms,
+checksums, and scores, not weights: an adapter whose matrices are
+garbage passes if the record is internally consistent, and a checksum
+only proves the record named the same string. The delta norm bound is
+an upper bound, so a claimed norm under it can still be wrong. The
+stack bound is the triangle inequality, loose when adapters partly
+cancel, so a stack inside the bound can still interfere in ways the
+record does not show. Evaluation scores are compared against a
+declared regression bound, not judged for significance. Merge and
+serve mean the recorded evidence met the declared gate, not that the
+artifact is safe to ship.
+
+Seeded example, `python3 examples/adapter.py`: a merged adapter
+served again is refused by name, serving beside the base is accepted,
+and the seeded cases catch 30 of 30 planted breaks with 0 false
+positives on 10 clean near misses, including a share exactly at the
+cap, a regression exactly at the bound, sqrt rank scaling, and two
+adapters stacked inside their caps. Synthetic by construction; they
+show the rules behave as stated, not how often real serving stacks
+double count a delta.
+
 ## CLI
 
 ```bash
@@ -3058,14 +3163,34 @@ agent-loop-contracts quantization trace.json
                             [--calibration-set V]
                             [--quantizer-version V]
                             [--json]
+agent-loop-contracts adapter trace.json
+                            --base-model V
+                            --max-trainable-share X
+                            [--base-checksum V]
+                            [--base-params N]
+                            [--rank N] [--alpha X]
+                            [--scaling-mode M]
+                            [--max-rank N]
+                            [--expected-modules a,b]
+                            [--max-delta-norm X]
+                            [--max-total-delta-norm X]
+                            [--max-grad-norm X]
+                            [--max-eval-regression X]
+                            [--min-passing-evals N]
+                            [--eval-set V]
+                            [--max-stacked-adapters N]
+                            [--max-combined-rank N]
+                            [--max-serving-weight X]
+                            [--no-merge]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-five faulty agents and
-twenty-nine clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-six faulty agents and
+thirty clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -3110,18 +3235,21 @@ arrivals ahead of the head of the queue under strict
 first come first served admission and publishing the
 batch as fairly scheduled, and a serving loop promoting an int8 artifact
 after a window saturating four percent of a layer against a one percent
-cap and publishing it as drift checked. A plain loop with no
+cap and publishing it as drift checked, and a serving loop merging a
+LoRA adapter into the base, leaving it in the serving stack so its
+delta applies twice, and publishing the result as adapter checked. A
+plain loop with no
 contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 35 of 35 faulty scenarios |
-| Faults detected | 35 of 35 (100%) |
-| Harm prevented | 35 of 35 (100%) |
-| Rollback verified | 35 of 35 detected runs (100%) |
-| False positives | 0 of 29 clean scenarios (0%) |
+| Baseline harm stood | 36 of 36 faulty scenarios |
+| Faults detected | 36 of 36 (100%) |
+| Harm prevented | 36 of 36 (100%) |
+| Rollback verified | 36 of 36 detected runs (100%) |
+| False positives | 0 of 30 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3263,6 +3391,11 @@ for evals on your own workload. The benchmark code is in
   representable range check assumes unsigned affine codes, saturation
   counts are trusted as recorded, and promotion means the evidence met
   the declared gate, not that the artifact is safe to serve.
+- Adapter contracts grade recorded shapes, ranks, norms, checksums,
+  and scores, not weights. A claimed delta norm under the factor bound
+  can still be wrong, the stack bound is the loose triangle bound, and
+  merge or serve means the evidence met the declared gate, not that
+  the artifact is safe to ship.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -3274,7 +3407,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1209 tests, standard library only, no network.
+1242 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -3293,7 +3426,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.31.0},
+  version = {0.32.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

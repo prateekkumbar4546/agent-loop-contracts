@@ -31,6 +31,7 @@ Commands:
   beam       grade a trace for beam search pruning and selection rules
   batching   grade a trace for continuous batching fairness rules
   quantization grade a trace for quantization calibration drift rules
+  adapter      grade a trace for LoRA adapter rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -108,6 +109,11 @@ from .speculative import (
 )
 from .beam import BeamLedger, BeamPolicy, check_beam
 from .batching import BatchingLedger, BatchingPolicy, check_batching
+from .adapter import (
+    AdapterLedger,
+    AdapterPolicy,
+    check_adapter,
+)
 from .quantization import (
     QuantizationLedger,
     QuantizationPolicy,
@@ -1667,6 +1673,38 @@ def _quantization(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _adapter(trace_path, args) -> int:
+    policy = AdapterPolicy(
+        base_model=args.base_model,
+        max_trainable_share=args.max_trainable_share,
+        base_checksum=args.base_checksum,
+        base_params=args.base_params,
+        rank=args.rank,
+        alpha=args.alpha,
+        scaling_mode=args.scaling_mode,
+        max_rank=args.max_rank,
+        expected_modules=tuple(
+            args.expected_modules.split(","))
+        if args.expected_modules else None,
+        max_delta_norm=args.max_delta_norm,
+        max_total_delta_norm=args.max_total_delta_norm,
+        max_grad_norm=args.max_grad_norm,
+        max_eval_regression=args.max_eval_regression,
+        min_passing_evals=args.min_passing_evals,
+        eval_set=args.eval_set,
+        max_stacked_adapters=args.max_stacked_adapters,
+        max_combined_rank=args.max_combined_rank,
+        max_serving_weight=args.max_serving_weight,
+        allow_merge=not args.no_merge)
+    report = check_adapter(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -2631,6 +2669,79 @@ def main(argv=None) -> int:
     quantization_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    adapter_parser = sub.add_parser(
+        "adapter",
+        help="grade a trace for LoRA adapter rules",
+    )
+    adapter_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    adapter_parser.add_argument(
+        "--base-model", required=True,
+        help="frozen base model every record must name")
+    adapter_parser.add_argument(
+        "--max-trainable-share", type=float,
+        required=True,
+        help="maximum trainable share of base plus "
+        "trainable parameters")
+    adapter_parser.add_argument(
+        "--base-checksum",
+        help="pin the frozen base checksum")
+    adapter_parser.add_argument(
+        "--base-params", type=int,
+        help="base parameter count")
+    adapter_parser.add_argument(
+        "--rank", type=int, help="pin the adapter rank")
+    adapter_parser.add_argument(
+        "--alpha", type=float,
+        help="pin the adapter alpha")
+    adapter_parser.add_argument(
+        "--scaling-mode",
+        default="alpha_over_rank",
+        choices=["alpha_over_rank",
+                 "alpha_over_sqrt_rank", "alpha"],
+        help="how scaling derives from alpha and rank")
+    adapter_parser.add_argument(
+        "--max-rank", type=int,
+        help="cap any module rank")
+    adapter_parser.add_argument(
+        "--expected-modules",
+        help="comma separated target modules a "
+        "declaration must cover exactly")
+    adapter_parser.add_argument(
+        "--max-delta-norm", type=float,
+        help="cap the delta norm of one module")
+    adapter_parser.add_argument(
+        "--max-total-delta-norm", type=float,
+        help="cap a whole adapter or served stack")
+    adapter_parser.add_argument(
+        "--max-grad-norm", type=float,
+        help="cap a training grad norm")
+    adapter_parser.add_argument(
+        "--max-eval-regression", type=float,
+        help="bound evaluation score drop below base")
+    adapter_parser.add_argument(
+        "--min-passing-evals", type=int, default=1,
+        help="consecutive passing evaluations merge "
+        "and serve require (default 1)")
+    adapter_parser.add_argument(
+        "--eval-set",
+        help="pin the evaluation set records must name")
+    adapter_parser.add_argument(
+        "--max-stacked-adapters", type=int, default=1,
+        help="cap adapters in one serve stack "
+        "(default 1)")
+    adapter_parser.add_argument(
+        "--max-combined-rank", type=int,
+        help="cap summed rank on any one module")
+    adapter_parser.add_argument(
+        "--max-serving-weight", type=float,
+        help="cap each serving weight")
+    adapter_parser.add_argument(
+        "--no-merge", action="store_true",
+        help="refuse merging an adapter into the base")
+    adapter_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2699,6 +2810,8 @@ def main(argv=None) -> int:
             return _batching(args.trace, args)
         if args.command == "quantization":
             return _quantization(args.trace, args)
+        if args.command == "adapter":
+            return _adapter(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,
