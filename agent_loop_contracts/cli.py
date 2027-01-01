@@ -30,6 +30,7 @@ Commands:
   speculative grade a trace for speculative decoding verification rules
   beam       grade a trace for beam search pruning and selection rules
   batching   grade a trace for continuous batching fairness rules
+  quantization grade a trace for quantization calibration drift rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -107,6 +108,11 @@ from .speculative import (
 )
 from .beam import BeamLedger, BeamPolicy, check_beam
 from .batching import BatchingLedger, BatchingPolicy, check_batching
+from .quantization import (
+    QuantizationLedger,
+    QuantizationPolicy,
+    check_quantization,
+)
 from .reward_drift import (
     RewardDriftLedger,
     RewardDriftPolicy,
@@ -951,6 +957,56 @@ def _demo() -> int:
     print("request waits past the starvation bound.")
     print("See examples/batching.py.")
     print()
+    print("Demo 31: a quantized artifact drifts past "
+          "its calibration")
+    print("-" * 60)
+    gate = QuantizationLedger(QuantizationPolicy(
+        bits=8, max_saturation_share=0.01,
+        min_passing_windows=2,
+        expected_layers=("layer-a", "layer-b")))
+    gate.verify_calibration(0, [
+        {"layer": "layer-a", "scale": 0.01,
+         "zero_point": 128, "clip_min": -1.28,
+         "clip_max": 1.27},
+        {"layer": "layer-b", "scale": 0.02,
+         "zero_point": 100, "clip_min": -2.0,
+         "clip_max": 3.1}])
+
+    def quant_window(saturated):
+        return [
+            {"layer": "layer-a", "observed_min": -1.2,
+             "observed_max": 1.2,
+             "saturated": saturated, "total": 1000},
+            {"layer": "layer-b", "observed_min": -1.9,
+             "observed_max": 3.0, "saturated": 8,
+             "total": 1000}]
+
+    refused = gate.verify_window(1, quant_window(40))
+    print("saturation drift: allowed=%s [%s] worst %s"
+          % (refused.allowed, refused.kind,
+             refused.worst_layer))
+    refused = gate.verify_promotion(2, "model-v3-int8")
+    print("promote after breach: allowed=%s [%s]"
+          % (refused.allowed, refused.kind))
+    gate.verify_window(3, quant_window(5))
+    accepted = gate.verify_window(4, quant_window(5))
+    print("faithful windows: allowed=%s [%s] %d "
+          "consecutive passing"
+          % (accepted.allowed, accepted.kind,
+             accepted.consecutive_passing_windows))
+    accepted = gate.verify_promotion(5, "model-v3-int8")
+    print("promoted: allowed=%s [%s] %s"
+          % (accepted.allowed, accepted.kind,
+             accepted.promoted_artifact))
+    print()
+    print("Live saturation past the calibrated clip "
+          "range blocks")
+    print("promotion until faithful windows clear it, "
+          "and a scale")
+    print("refit with no recalibration on record is "
+          "refused.")
+    print("See examples/quantization.py.")
+    print()
     print("Compile any of these traces into regression evals with:")
 
     print("  agent-loop-contracts compile trace.json --out suite.json")
@@ -1564,6 +1620,45 @@ def _batching(trace_path, args) -> int:
         model_version=args.model_version)
     report = check_batching(_load_json(trace_path),
                             policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
+def _quantization(trace_path, args) -> int:
+    policy = QuantizationPolicy(
+        bits=args.bits,
+        max_saturation_share=args.max_saturation_share,
+        group_size=args.group_size,
+        symmetric=args.symmetric,
+        min_calibration_samples=
+        args.min_calibration_samples,
+        max_scale_drift=args.max_scale_drift,
+        max_range_expansion=args.max_range_expansion,
+        max_relative_error=args.max_relative_error,
+        min_cosine_similarity=
+        args.min_cosine_similarity,
+        max_output_mean_shift=
+        args.max_output_mean_shift,
+        max_perplexity_delta=args.max_perplexity_delta,
+        max_windows_since_calibration=
+        args.max_windows_since_calibration,
+        max_calibration_age_steps=
+        args.max_calibration_age_steps,
+        min_passing_windows=args.min_passing_windows,
+        allow_recalibration=
+        not args.no_recalibration,
+        expected_layers=tuple(
+            args.expected_layers.split(","))
+        if args.expected_layers else None,
+        model_version=args.model_version,
+        calibration_set=args.calibration_set,
+        quantizer_version=args.quantizer_version)
+    report = check_quantization(_load_json(trace_path),
+                                policy)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2,
                          sort_keys=True))
@@ -2454,6 +2549,88 @@ def main(argv=None) -> int:
     batching_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    quantization_parser = sub.add_parser(
+        "quantization",
+        help="grade a trace for quantization "
+        "calibration drift rules",
+    )
+    quantization_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    quantization_parser.add_argument(
+        "--bits", type=int, required=True,
+        help="quantization code width in bits")
+    quantization_parser.add_argument(
+        "--max-saturation-share", type=float,
+        required=True,
+        help="maximum share of values at the clip "
+        "bounds in any layer")
+    quantization_parser.add_argument(
+        "--group-size", type=int,
+        help="declared quantization group size")
+    quantization_parser.add_argument(
+        "--symmetric", action="store_true",
+        help="require clip ranges symmetric around zero")
+    quantization_parser.add_argument(
+        "--min-calibration-samples", type=int,
+        help="floor on calibration samples per layer")
+    quantization_parser.add_argument(
+        "--max-scale-drift", type=float, default=0.0,
+        help="relative scale movement allowed inside "
+        "an epoch (default 0, scale pinned)")
+    quantization_parser.add_argument(
+        "--max-range-expansion", type=float,
+        help="cap on observed range past the clip "
+        "range, as a share of clip width")
+    quantization_parser.add_argument(
+        "--max-relative-error", type=float,
+        help="cap on mean absolute error over "
+        "reference root mean square")
+    quantization_parser.add_argument(
+        "--min-cosine-similarity", type=float,
+        help="floor on cosine similarity to the "
+        "reference output")
+    quantization_parser.add_argument(
+        "--max-output-mean-shift", type=float,
+        help="cap on output mean shift in reference "
+        "standard deviations")
+    quantization_parser.add_argument(
+        "--max-perplexity-delta", type=float,
+        help="cap on quantized perplexity over the "
+        "reference")
+    quantization_parser.add_argument(
+        "--max-windows-since-calibration", type=int,
+        help="windows allowed before calibration "
+        "goes stale")
+    quantization_parser.add_argument(
+        "--max-calibration-age-steps", type=int,
+        help="steps allowed before calibration "
+        "goes stale")
+    quantization_parser.add_argument(
+        "--min-passing-windows", type=int, default=1,
+        help="consecutive passing windows promotion "
+        "requires (default 1)")
+    quantization_parser.add_argument(
+        "--no-recalibration", action="store_true",
+        help="refuse recalibration into a new epoch")
+    quantization_parser.add_argument(
+        "--expected-layers",
+        help="comma separated layers calibration "
+        "must cover exactly")
+    quantization_parser.add_argument(
+        "--model-version",
+        help="pin the model version every record "
+        "must name")
+    quantization_parser.add_argument(
+        "--calibration-set",
+        help="pin the calibration set calibration "
+        "and window records must name")
+    quantization_parser.add_argument(
+        "--quantizer-version",
+        help="pin the quantizer version calibration "
+        "and window records must name")
+    quantization_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2520,6 +2697,8 @@ def main(argv=None) -> int:
             return _beam(args.trace, args)
         if args.command == "batching":
             return _batching(args.trace, args)
+        if args.command == "quantization":
+            return _quantization(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

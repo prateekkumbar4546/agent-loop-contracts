@@ -89,7 +89,11 @@ bypass a waiting request past the declared bound, no
 request waits past the starvation bound, an idle slot the
 head of the queue would fit is refused, and a preempted
 request rebuilds its context before decoding resumes.
-Diff trajectories
+Hold a quantized artifact to calibration drift contracts,
+so live saturation past the calibrated clip range, a
+scale refit with no recalibration on record, a layer
+dropped from the drift report, and a promotion after a
+breach are refused instead of shipped. Diff trajectories
 before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
@@ -442,6 +446,17 @@ from .batching import (
     evaluate_batching,
     seeded_batching_cases,
 )
+from .quantization import (
+    QuantizationDecision,
+    QuantizationFinding,
+    QuantizationLedger,
+    QuantizationPolicy,
+    QuantizationReport,
+    check_quantization,
+    evaluate_quantization,
+    quantization_contract,
+    seeded_quantization_cases,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -473,7 +488,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.30.0"
+__version__ = "0.31.0"
 
 __all__ = [
     "__version__",
@@ -687,6 +702,15 @@ __all__ = [
     "evaluate_batching",
     "seeded_batching_cases",
     "batching_contract",
+    "QuantizationDecision",
+    "QuantizationFinding",
+    "QuantizationLedger",
+    "QuantizationPolicy",
+    "QuantizationReport",
+    "check_quantization",
+    "evaluate_quantization",
+    "seeded_quantization_cases",
+    "quantization_contract",
     "check_speculative",
     "evaluate_speculative",
     "seeded_speculative_cases",

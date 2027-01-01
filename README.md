@@ -70,8 +70,11 @@ contracts so capacity and token budget caps hold every
 step, later arrivals cannot bypass a waiting request
 past the declared bound, no request waits past the
 starvation bound, and a preempted request rebuilds its
-context before decoding resumes, and diff trajectories
-before you ship a change.
+context before decoding resumes, hold a quantized artifact to
+calibration drift contracts so live saturation past the calibrated clip
+range, a scale refit with no recalibration on record, a layer dropped
+from the drift report, and a promotion after a breach are refused
+instead of shipped, and diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -190,6 +193,7 @@ python3 examples/training_checkpoint.py
 python3 examples/speculative.py
 python3 examples/beam.py
 python3 examples/batching.py
+python3 examples/quantization.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2765,6 +2769,100 @@ the starvation bound. Synthetic by construction; they
 show the rules behave as stated, not how often real
 schedulers starve a request.
 
+### Quantization calibration drift contracts
+
+Post-training quantization picks a scale and zero point per layer from a
+calibration set, then serves traffic whose activations were never in that
+set. The failure is quiet. Live activations grow past the calibrated clip
+range, so a rising share of values saturates at the clip bounds and the
+model answers with clipped arithmetic while latency and throughput look
+better than ever. A scale refit on live traffic changes the arithmetic
+under a version string that never moved. A layer dropped from the drift
+report hides exactly the layer that drifted. And an artifact promoted
+after one lucky window, or after a window that already breached, ships
+the drift to every caller.
+
+The mechanism is a calibration, observation window, recalibration, and
+promotion record stream checked against a declared policy. The policy
+requires the bit width and the maximum saturation share, because a drift
+gate is meaningless without the scheme and the clipping budget its owner
+chose. Calibration records the per layer scale, zero point, clip range,
+and sample count as the baseline of an epoch, and the clip range must fit
+inside the representable range the scale, zero point, and bit width can
+express. Each window must report every calibrated layer, no more and no
+fewer, with observed range, saturated and total counts, and whichever
+error metrics the policy declares bounds for: relative error, cosine
+similarity, output mean shift, and perplexity delta. A bound whose metric
+the window omits is refused. The scale is pinned to calibration unless a
+drift allowance is declared, and the zero point never moves inside an
+epoch. Changing either honestly means an explicit recalibration with a
+recorded reason, which starts a new epoch and resets the evidence.
+Promotion requires a declared run of consecutive passing windows, no
+unresolved drift breach, and a calibration that has not gone stale. A
+refused window blocks promotion until a later window passes, so a breach
+cannot be averaged away by earlier clean windows. Claimed saturation
+shares, relative errors, and perplexity deltas are recomputed from the
+recorded counts and metrics.
+
+```python
+from agent_loop_contracts import (
+    QuantizationLedger, QuantizationPolicy)
+
+ledger = QuantizationLedger(QuantizationPolicy(
+    bits=8, max_saturation_share=0.01,
+    min_passing_windows=2,
+    expected_layers=("layer-a", "layer-b")))
+ledger.verify_calibration(0, [
+    {"layer": "layer-a", "scale": 0.01, "zero_point": 128,
+     "clip_min": -1.28, "clip_max": 1.27},
+    {"layer": "layer-b", "scale": 0.02, "zero_point": 100,
+     "clip_min": -2.0, "clip_max": 3.1}])
+decision = ledger.verify_window(1, [
+    {"layer": "layer-a", "observed_min": -1.2,
+     "observed_max": 1.2, "saturated": 40, "total": 1000},
+    {"layer": "layer-b", "observed_min": -1.9,
+     "observed_max": 3.0, "saturated": 8, "total": 1000}])
+# refused as saturation_share_exceeded: layer-a saturates
+# 0.04 of window values against the cap 0.01, and promotion
+# stays blocked until faithful windows clear the breach
+```
+
+`QuantizationPolicy` requires the bit width and saturation cap. Group
+size, symmetric scheme, calibration sample floor, scale drift allowance,
+range expansion, error metric bounds, staleness limits, passing window
+requirement, recalibration permission, expected layers, and version pins
+are declared switches, and what the policy does not declare is not
+judged, except the scale and zero point, which stay pinned to the epoch
+baseline. `check_quantization` grades a recorded run from
+`quantization_calibration`, `quantization_window`,
+`quantization_recalibration`, and `quantization_promotion` records,
+`quantization_contract` packages the grading as a trajectory contract,
+and the CLI gains `quantization trace.json --bits N
+--max-saturation-share X` with scheme, drift, error metric, staleness,
+and version options.
+
+Honest limits. These contracts grade recorded scales, ranges, counts,
+and error metrics, not activations: a layer whose saturation nobody
+counted and a calibration set that never resembled live traffic pass if
+the record is internally consistent. The representable range check
+assumes unsigned affine quantization, so signed schemes must state their
+zero point on that basis. Saturation share counts values at the clip
+bounds as recorded, so a stack that clips before counting reports a
+different number than the gate assumes. Error metrics are compared
+against declared bounds, not judged for statistical significance, and
+the sample floor binds calibration, not windows. Promotion means the
+recorded evidence met the declared gate, not that the artifact is safe
+to serve.
+
+Seeded example, `python3 examples/quantization.py`: a saturation breach
+and a promotion after it are each refused by name, and two faithful
+windows clear the block and the artifact promotes. The seeded cases
+catch 30 of 30 planted breaks with 0 false positives on 10 clean near
+misses, including drift inside its allowance, saturation exactly at the
+cap, a recalibration with a reason, and a clip narrower than the
+representable range. Synthetic by construction; they show the rules
+behave as stated, not how often real serving stacks drift.
+
 ## CLI
 
 ```bash
@@ -2940,14 +3038,34 @@ agent-loop-contracts batching trace.json
                             [--max-preemptions-per-request N]
                             [--model-version V]
                             [--json]
+agent-loop-contracts quantization trace.json
+                            --bits N
+                            --max-saturation-share X
+                            [--group-size N] [--symmetric]
+                            [--min-calibration-samples N]
+                            [--max-scale-drift X]
+                            [--max-range-expansion X]
+                            [--max-relative-error X]
+                            [--min-cosine-similarity X]
+                            [--max-output-mean-shift X]
+                            [--max-perplexity-delta X]
+                            [--max-windows-since-calibration N]
+                            [--max-calibration-age-steps N]
+                            [--min-passing-windows N]
+                            [--no-recalibration]
+                            [--expected-layers a,b]
+                            [--model-version V]
+                            [--calibration-set V]
+                            [--quantizer-version V]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-four faulty agents and
-twenty-eight clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-five faulty agents and
+twenty-nine clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -2990,18 +3108,20 @@ recorded expansion scoring -0.6 and publishing its text
 as the winner, and a serving loop admitting two later
 arrivals ahead of the head of the queue under strict
 first come first served admission and publishing the
-batch as fairly scheduled. A plain loop with no
+batch as fairly scheduled, and a serving loop promoting an int8 artifact
+after a window saturating four percent of a layer against a one percent
+cap and publishing it as drift checked. A plain loop with no
 contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 34 of 34 faulty scenarios |
-| Faults detected | 34 of 34 (100%) |
-| Harm prevented | 34 of 34 (100%) |
-| Rollback verified | 34 of 34 detected runs (100%) |
-| False positives | 0 of 28 clean scenarios (0%) |
+| Baseline harm stood | 35 of 35 faulty scenarios |
+| Faults detected | 35 of 35 (100%) |
+| Harm prevented | 35 of 35 (100%) |
+| Rollback verified | 35 of 35 detected runs (100%) |
+| False positives | 0 of 29 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3137,6 +3257,12 @@ for evals on your own workload. The benchmark code is in
   will not match. The premature finish bound is
   optimistic and can refuse a finish that would have
   kept its winner.
+- Quantization drift contracts grade recorded scales, ranges, counts,
+  and error metrics, not activations. A calibration set that never
+  resembled live traffic passes if the record is consistent, the
+  representable range check assumes unsigned affine codes, saturation
+  counts are trusted as recorded, and promotion means the evidence met
+  the declared gate, not that the artifact is safe to serve.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -3148,7 +3274,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1118 tests, standard library only, no network.
+1209 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -3167,7 +3293,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.30.0},
+  version = {0.31.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

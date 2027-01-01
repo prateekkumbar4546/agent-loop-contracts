@@ -77,14 +77,19 @@ abstract: >-
   bypass a waiting request past the declared bound, no
   request waits past the starvation bound, and a
   preempted request rebuilds its context before decoding
-  resumes, and diffs agent trajectories.
+  resumes, holds a quantized artifact to calibration drift
+  contracts so live saturation past the calibrated clip
+  range, a scale refit with no recalibration on record, a
+  layer dropped from the drift report, and a promotion
+  after a breach are refused instead of shipped, and diffs
+  agent trajectories.
 type: software
 authors:
   - family-names: Kumbar
     given-names: Prateek Kumar
     orcid: "https://orcid.org/0009-0004-3194-6672"
   - name: "agent-loop-contracts contributors"
-version: 0.30.0
+version: 0.31.0
 repository-code: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 url: "https://github.com/prateekkumbar4546/agent-loop-contracts"
 date-released: 2026-12-31

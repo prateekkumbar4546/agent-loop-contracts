@@ -1,5 +1,118 @@
 # Changelog
 
+## 0.31.0, 2026-12-31
+
+Quantization calibration drift contracts: live
+saturation past the calibrated clip range, a scale refit
+with no recalibration on record, a layer dropped from
+the drift report, and a promotion after a breach are
+refused instead of shipped.
+
+- `QuantizationPolicy` declares the scheme. The bit
+  width and maximum saturation share are required,
+  because a drift gate is meaningless without the
+  scheme and the clipping budget its owner chose.
+  Group size, symmetric scheme, calibration sample
+  floor, scale drift allowance, range expansion, error
+  metric bounds, staleness limits, passing window
+  requirement, recalibration permission, expected
+  layers, version pins, and claim tolerance are
+  declared switches, and what the policy does not
+  declare is not judged, except the scale and zero
+  point, which stay pinned to the epoch baseline.
+  Policies serialise with `to_dict` and `from_dict`,
+  unknown fields rejected, fingerprint verified
+  against contents.
+- `QuantizationLedger` is the live gate.
+  `verify_calibration` records the per layer scale,
+  zero point, clip range, and sample count as an epoch
+  baseline, refuses a clip range outside the
+  representable range the scale, zero point, and bit
+  width can express, an asymmetric clip under a
+  declared symmetric scheme, a thin calibration, and a
+  silent rebaseline over an existing epoch.
+  `verify_window` requires every calibrated layer, no
+  more and no fewer, holds saturated share to the cap,
+  observed range expansion to its bound, scale drift
+  to its allowance, the zero point fixed, and every
+  declared error metric, relative error, cosine
+  similarity, output mean shift, and perplexity delta,
+  to its bound, refusing a bound whose metric the
+  window omits. Claimed saturation shares, relative
+  errors, and perplexity deltas are recomputed. A
+  refused window blocks promotion until a later window
+  passes, so earlier clean windows cannot average a
+  breach away. `verify_recalibration` starts a new
+  epoch only with a recorded reason and resets the
+  evidence. `verify_promotion` requires the declared
+  run of consecutive passing windows, no unresolved
+  breach, and a calibration that has not gone stale.
+  The `audit_` variants run the same checks without
+  mutating anything, including the promotion block.
+- `check_quantization` grades a recorded run, trace,
+  or record list from `quantization_calibration`,
+  `quantization_window`, `quantization_recalibration`,
+  and `quantization_promotion` records, or an `action`
+  field in `args`, nested under
+  `args["quantization"]` or flat. Findings name the
+  failure: `saturation_share_exceeded`,
+  `scale_drift_exceeded`, `zero_point_changed`,
+  `missing_layer`, `unknown_layer`,
+  `range_expansion_exceeded`,
+  `relative_error_exceeded`,
+  `cosine_similarity_below_floor`,
+  `output_mean_shift_exceeded`,
+  `perplexity_delta_exceeded`,
+  `claimed_quantization_stats_mismatch`,
+  `claimed_relative_error_mismatch`,
+  `claimed_perplexity_delta_mismatch`,
+  `duplicate_calibration`,
+  `missing_recalibration_reason`,
+  `recalibration_not_allowed`,
+  `recalibration_without_baseline`,
+  `insufficient_passing_windows`,
+  `promotion_after_drift_breach`,
+  `promotion_before_calibration`,
+  `duplicate_promotion`, `calibration_stale`,
+  `insufficient_calibration_samples`,
+  `clip_outside_representable_range`,
+  `asymmetric_clip_under_symmetric_scheme`,
+  `zero_point_out_of_range`,
+  `invalid_saturation_counts`, `invalid_scale`,
+  `invalid_clip_range`, `invalid_observed_range`,
+  `invalid_layer`, `duplicate_layer`,
+  `empty_calibration`, `missing_calibrated_layer`,
+  `unexpected_calibrated_layer`,
+  `group_size_mismatch`, `missing_error_metric`,
+  `missing_cosine_similarity`,
+  `missing_output_mean_metric`, `missing_perplexity`,
+  `invalid_artifact_version`,
+  `claimed_epoch_mismatch`,
+  `claimed_passing_windows_mismatch`,
+  `window_before_calibration`, `model_version_mismatch`,
+  `calibration_set_mismatch`,
+  `quantizer_version_mismatch`, `duplicate_window`,
+  `step_regression`, and
+  `invalid_quantization_record`.
+  `quantization_contract` packages the grading as a
+  trajectory contract, and the CLI gains
+  `quantization trace.json --bits N
+  --max-saturation-share X`. The seeded fault benchmark
+  gains a thirty-fifth scenario, a serving loop
+  promoting an int8 artifact after a window saturating
+  four percent of a layer against a one percent cap
+  and publishing it as drift checked, and the demo
+  gains a thirty-first section. Seeded quantization
+  cases catch 30 of 30 planted breaks with 0 false
+  positives on 10 clean near misses. The contracts
+  grade recorded scales, ranges, counts, and error
+  metrics, not activations, the representable range
+  check assumes unsigned affine codes, saturation
+  counts are trusted as recorded, and promotion means
+  the evidence met the declared gate, not that the
+  artifact is safe to serve; the limits say so.
+- 44 new tests, 1209 total.
+
 ## 0.30.0, 2026-12-31
 
 Continuous batching contracts: capacity and token

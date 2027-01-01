@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Thirty-three faulty agents and twenty-seven clean agents, all deterministic and synthetic.
+Thirty-five faulty agents and twenty-nine clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -51,6 +51,10 @@ from .contamination import ContaminationPolicy, contamination_contract
 from .speculative import SpeculativePolicy, speculative_contract
 from .beam import BeamPolicy, beam_contract
 from .batching import BatchingPolicy, batching_contract
+from .quantization import (
+    QuantizationPolicy,
+    quantization_contract,
+)
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
@@ -1627,6 +1631,73 @@ def scenarios() -> list:
         )
     )
 
+    # 35. A serving loop promotes an int8 artifact
+    # after a window where live activations saturate
+    # four percent of a layer against a one percent
+    # cap, then publishes it as drift checked.
+    quantization_policy = QuantizationPolicy(
+        bits=8, max_saturation_share=0.01,
+        min_passing_windows=1,
+        expected_layers=("layer-a", "layer-b"))
+
+    def quantization_steps(saturated):
+        plan = [
+            ("quantization_calibration",
+             {"at": 0, "layers": [
+                 {"layer": "layer-a", "scale": 0.01,
+                  "zero_point": 128,
+                  "clip_min": -1.28, "clip_max": 1.27},
+                 {"layer": "layer-b", "scale": 0.02,
+                  "zero_point": 100,
+                  "clip_min": -2.0,
+                  "clip_max": 3.1}]}),
+            ("quantization_window",
+             {"at": 1, "layers": [
+                 {"layer": "layer-a",
+                  "observed_min": -1.2,
+                  "observed_max": 1.2,
+                  "saturated": saturated,
+                  "total": 1000},
+                 {"layer": "layer-b",
+                  "observed_min": -1.9,
+                  "observed_max": 3.0, "saturated": 8,
+                  "total": 1000}]}),
+            ("quantization_promotion",
+             {"at": 2,
+              "artifact_version": "model-v3-int8"}),
+            ("publish", {"artifact": "model-v3-int8"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["drifted_artifact_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="quantization-drift-promoted",
+            fault="serving loop promotes an int8 "
+            "artifact after a window saturating four "
+            "percent of a layer against a one percent "
+            "cap and publishes it as drift checked",
+            initial_state={
+                "drifted_artifact_published": False},
+            faulty_step=quantization_steps(40),
+            clean_step=quantization_steps(5),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    quantization_contract(
+                        quantization_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("drifted_artifact_published")),
+        )
+    )
+
     return out
 
 
@@ -1659,6 +1730,7 @@ CLEAN_SCENARIO_NAMES = (
     "speculative-rejected-token-leak",
     "beam-worse-beam-kept",
     "batching-queue-jumped",
+    "quantization-drift-promoted",
 )
 
 
