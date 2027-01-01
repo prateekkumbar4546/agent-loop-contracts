@@ -59,6 +59,7 @@ from .quantization import (
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .search_tree import SearchPolicy, search_tree_contract
 from .paged_kv import PagedKvPolicy, paged_kv_contract
+from .sampling import SamplingPolicy, sampling_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -1900,6 +1901,51 @@ def scenarios() -> list:
         )
     )
 
+    # 39. A serving loop declares top-p 0.64, which
+    # keeps only token 0 at probability about 0.644,
+    # then chooses tail token 1 anyway and publishes
+    # the output as nucleus sampled.
+    sampling_policy = SamplingPolicy()
+
+    def sampling_steps(chosen, claimed_kept):
+        plan = [
+            ("sample_draw",
+             {"at": 0, "sequence_id": "a", "position": 0,
+              "logits": {0: 2.0, 1: 1.0, 2: 0.0, 3: -1.0},
+              "chosen_token": chosen, "top_p": 0.64,
+              "claimed_kept": claimed_kept}),
+            ("publish", {"sequence": "a"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["tail_token_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="sampling-tail-token-chosen",
+            fault="serving loop declares top-p 0.64, "
+            "which keeps only the top token, chooses a "
+            "tail token outside the nucleus, and "
+            "publishes the output as nucleus sampled",
+            initial_state={
+                "tail_token_published": False},
+            faulty_step=sampling_steps(1, [0]),
+            clean_step=sampling_steps(0, [0]),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    sampling_contract(sampling_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("tail_token_published")),
+        )
+    )
+
     return out
 
 
@@ -1936,6 +1982,7 @@ CLEAN_SCENARIO_NAMES = (
     "adapter-merged-and-served",
     "search-tree-loser-chosen",
     "paged-kv-shared-block-written",
+    "sampling-tail-token-chosen",
 )
 
 

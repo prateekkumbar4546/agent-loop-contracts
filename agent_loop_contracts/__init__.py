@@ -109,8 +109,13 @@ so a shared partly filled block is copied on write
 instead of rewritten in place, reference counts match
 the tables naming each block, admission leaves the
 declared reserve free, and a pool cannot close with
-blocks still referenced. Diff trajectories before
-shipping a change.
+blocks still referenced. Hold sampling to sampling
+contracts, so the kept set recomputes from the recorded
+logits and settings in one declared filter order, a
+chosen token outside the kept set or a greedy draw that
+picks the second token is refused, and a recorded
+uniform variate falls in the chosen token's interval.
+Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -511,6 +516,23 @@ from .paged_kv import (
     paged_kv_contract,
     seeded_paged_kv_cases,
 )
+from .sampling import (
+    SamplingDecision,
+    SamplingFinding,
+    SamplingLedger,
+    SamplingPolicy,
+    SamplingReport,
+    adjusted_logits,
+    check_sampling,
+    entropy,
+    evaluate_sampling,
+    inverse_cdf_choice,
+    kept_tokens,
+    renormalised,
+    sampling_contract,
+    seeded_sampling_cases,
+    softmax_probabilities,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -542,7 +564,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.34.0"
+__version__ = "0.35.0"
 
 __all__ = [
     "__version__",
@@ -782,6 +804,21 @@ __all__ = [
     "internal_fragmentation",
     "paged_kv_contract",
     "seeded_paged_kv_cases",
+    "SamplingDecision",
+    "SamplingFinding",
+    "SamplingLedger",
+    "SamplingPolicy",
+    "SamplingReport",
+    "adjusted_logits",
+    "check_sampling",
+    "entropy",
+    "evaluate_sampling",
+    "inverse_cdf_choice",
+    "kept_tokens",
+    "renormalised",
+    "sampling_contract",
+    "seeded_sampling_cases",
+    "softmax_probabilities",
     "SearchDecision",
     "SearchFinding",
     "SearchLedger",

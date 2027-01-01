@@ -87,8 +87,14 @@ KV cache to block table contracts so a shared partly filled
 block is copied on write instead of rewritten in place,
 reference counts match the tables naming each block,
 admission leaves the declared reserve free, and a pool
-cannot close with blocks still referenced, and diff
-trajectories before you ship a change.
+cannot close with blocks still referenced, hold
+sampling to sampling contracts so the kept set
+recomputes from the recorded logits and settings in one
+declared filter order, a chosen token outside the kept
+set or a greedy draw that picks the second token is
+refused, and a recorded uniform variate falls in the
+chosen token's interval, and diff trajectories before
+you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -211,6 +217,7 @@ python3 examples/quantization.py
 python3 examples/adapter.py
 python3 examples/search_tree.py
 python3 examples/paged_kv.py
+python3 examples/sampling.py
 ```
 
 Requires Python 3.10 or newer.
@@ -3138,6 +3145,88 @@ full block with no copy, and a shared block surviving one finish.
 Synthetic by construction; they show the rules behave as stated,
 not how often real pools alias a block.
 
+### Sampling contracts
+
+A sampler turns one row of logits into one chosen token, and almost
+every failure is silent. A top-p filter applied before temperature
+instead of after keeps a different nucleus than the settings name. A
+nucleus that keeps one token past the cumulative mass bound admits a
+tail token the caller believed was excluded, and one that stops a
+token early truncates the distribution the caller asked for. A min-p
+threshold taken against the renormalised top probability instead of
+the original one keeps tokens that should have been cut. Penalties
+applied with the wrong sign, or a logit bias dropped on the floor,
+shift the distribution while the recorded settings still claim the
+old one.
+
+The mechanism is a draw and finish record stream checked against a
+declared policy. Each draw records the candidate logits, the sampling
+settings, and the chosen token. The gate recomputes the distribution
+in one declared order: repetition penalty first (a positive logit
+divided by the penalty, a negative one multiplied), then presence and
+frequency penalties subtracted by count, then logit bias added, then
+banned tokens removed, then temperature scaling and softmax, then
+top-k, then the top-p nucleus as the smallest prefix whose cumulative
+mass reaches the bound, then min-p against the original top
+probability, then renormalisation over the kept set. Temperature
+zero is greedy: the kept set is the single highest adjusted logit,
+ties to the lowest token id. Claimed kept tokens, claimed
+renormalised probabilities, claimed adjusted logits, claimed kept
+mass, and claimed entropy all recompute. A recorded uniform variate
+in [0, 1) must fall in the chosen token's cumulative interval over
+the kept set, so a replay either reproduces the draw or is named.
+Draws for one sequence carry consecutive positions from zero, the
+settings and model id pinned by the first draw hold for the whole
+sequence unless the policy allows a change, and an end of sequence
+token closes the sequence to further draws.
+
+```python
+from agent_loop_contracts import SamplingLedger, SamplingPolicy
+
+ledger = SamplingLedger(SamplingPolicy())
+logits = {0: 2.0, 1: 1.0, 2: 0.0, 3: -1.0}
+# token 0 holds about 0.644 of the mass, so top-p 0.64
+# keeps only token 0 and choosing token 1 is refused
+# as chosen_not_in_kept
+ledger.verify_draw(0, "a", 0, logits, 0, top_p=0.64,
+                   claimed_kept=[0], uniform=0.5)
+ledger.verify_finish(1, "a", claimed_draws=1)
+```
+
+`SamplingPolicy` declares the vocabulary size and whether the full
+vocabulary must be recorded, banned tokens, whether greedy draws
+are allowed, temperature bounds, candidate and draw caps, an
+entropy cap, the end of sequence token, whether a uniform variate
+and claimed kept set and probabilities are required, whether
+settings pin per sequence, and a pinned model id. `check_sampling`
+grades a recorded run from `sample_draw` and `sample_finish`
+records, `sampling_contract` packages the grading as a trajectory
+contract, and the CLI gains `sampling trace.json` with vocabulary,
+ban, temperature, cap, and requirement options. `adjusted_logits`,
+`softmax_probabilities`, `kept_tokens`, `renormalised`, `entropy`,
+and `inverse_cdf_choice` expose the distribution arithmetic.
+
+Honest limits. These contracts grade recorded logits, settings, and
+chosen tokens, not the model that produced the logits. A consistent
+draw can still come from the wrong prompt or checkpoint, and unless
+the policy requires the full vocabulary, tokens missing from the
+record are invisible, so the recomputed probabilities are over the
+recorded candidates, not the vocabulary. The filter order is the
+declared one above; a stack that filters in a different order will
+be refused even when its own order is internally consistent. A
+uniform variate proves the chosen token matches that variate, not
+that the variate came from the recorded seed.
+
+Seeded example, `python3 examples/sampling.py`: choosing a tail
+token outside the declared nucleus is refused by name, choosing the
+nucleus token is accepted with its kept mass recomputed, and the
+seeded cases catch 44 of 44 planted breaks with 0 false positives
+on 14 clean near misses, including a nucleus exactly at the mass
+bound, a min-p threshold exactly at the ratio, a greedy tie, and a
+uniform variate exactly on an interval boundary. Synthetic by
+construction; they show the rules behave as stated, not how often
+real samplers drift from their settings.
+
 ## CLI
 
 ```bash
@@ -3381,14 +3470,31 @@ agent-loop-contracts paged-kv trace.json
                             [--allocation-mode any|lowest_first]
                             [--no-copy-on-write]
                             [--json]
+agent-loop-contracts sampling trace.json
+                            [--vocab-size N]
+                            [--require-full-vocabulary]
+                            [--banned-token-ids a,b]
+                            [--no-greedy]
+                            [--min-temperature X]
+                            [--max-temperature X]
+                            [--max-candidates N]
+                            [--max-draws-per-sequence N]
+                            [--max-entropy X]
+                            [--eos-token-id N]
+                            [--require-uniform]
+                            [--require-claimed-kept]
+                            [--require-claimed-probabilities]
+                            [--no-pin-settings]
+                            [--pinned-model-id ID]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-eight faulty agents and
-thirty-two clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-nine faulty agents and
+thirty-three clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -3439,7 +3545,10 @@ delta applies twice, and publishing the result as adapter checked, and a
 reasoning loop finishing with the branch that lost three visits to one
 and publishing it as the search winner, and a serving loop appending to
 a fork inside the shared partly filled last KV block with no
-copy-on-write split and publishing the result as prefix safe. A plain
+copy-on-write split and publishing the result as prefix safe, and a
+serving loop declaring top-p 0.64, which keeps only the top token,
+choosing a tail token outside the nucleus and publishing the output
+as nucleus sampled. A plain
 loop with no
 contracts is the baseline.
 
@@ -3447,11 +3556,11 @@ Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 38 of 38 faulty scenarios |
-| Faults detected | 38 of 38 (100%) |
-| Harm prevented | 38 of 38 (100%) |
-| Rollback verified | 38 of 38 detected runs (100%) |
-| False positives | 0 of 32 clean scenarios (0%) |
+| Baseline harm stood | 39 of 39 faulty scenarios |
+| Faults detected | 39 of 39 (100%) |
+| Harm prevented | 39 of 39 (100%) |
+| Rollback verified | 39 of 39 detected runs (100%) |
+| False positives | 0 of 33 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3602,6 +3711,10 @@ for evals on your own workload. The benchmark code is in
   tables, not tensors. A consistent table can point at another
   sequence's bytes, eviction and prefix hashing are not seen, and
   reference counts cover only tables the ledger has seen.
+- Sampling contracts grade recorded logits, settings, and chosen
+  tokens, not the model behind the logits. Without a full
+  vocabulary record, missing candidates are invisible, and the
+  declared filter order must match the serving stack being graded.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -3613,7 +3726,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1325 tests, standard library only, no network.
+1369 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -3632,7 +3745,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.34.0},
+  version = {0.35.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

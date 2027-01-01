@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.35.0, 2027-01-01
+
+Sampling contracts: the kept set recomputes from the
+recorded logits and settings in one declared filter
+order, a chosen token outside the kept set or a greedy
+draw that picks the second token is refused, and a
+recorded uniform variate falls in the chosen token's
+cumulative interval or the replay is named as diverged.
+
+- `SamplingPolicy` declares the gate. Vocabulary size
+  and full vocabulary recording, banned tokens, greedy
+  permission, temperature bounds, candidate and draw
+  caps, an entropy cap, the end of sequence token,
+  required uniform variate and claimed kept set and
+  probabilities, per sequence settings pinning, a
+  pinned model id, and claim tolerance are declared
+  switches. Policies serialise with `to_dict` and
+  `from_dict`, unknown fields rejected, fingerprint
+  verified against contents.
+- `SamplingLedger` is the live gate. `verify_draw`
+  recomputes the distribution in the declared order:
+  repetition penalty with the usual sign convention,
+  presence and frequency penalties by count, logit
+  bias, banned token removal, temperature softmax,
+  top-k, the top-p nucleus as the smallest prefix
+  reaching the mass bound, min-p against the original
+  top probability, and renormalisation. Temperature
+  zero is greedy, held to the highest adjusted logit
+  with ties to the lowest token id. Claimed kept
+  tokens and their order, claimed probabilities,
+  claimed adjusted logits, claimed kept mass, and
+  claimed entropy recompute, and a recorded uniform
+  variate must fall in the chosen token's interval.
+  Positions run consecutively from zero, settings and
+  model id pin per sequence, an end of sequence token
+  closes the sequence to further draws, and
+  `verify_finish` checks the draw count. The `audit_`
+  variants run the same checks without mutating
+  anything.
+- `check_sampling` grades a recorded run from
+  `sample_draw` and `sample_finish` records, or an
+  `action` field in `args`, nested under
+  `args["sampling"]` or flat. Findings name the
+  failure: `claimed_kept_mismatch`,
+  `claimed_kept_order_mismatch`, `chosen_not_in_kept`,
+  `greedy_choice_mismatch`, `greedy_not_allowed`,
+  `temperature_out_of_bounds`, `invalid_top_p`,
+  `invalid_top_k`, `invalid_min_p`,
+  `invalid_repetition_penalty`,
+  `claimed_probabilities_mismatch`,
+  `claimed_adjusted_logits_mismatch`,
+  `claimed_kept_mass_mismatch`,
+  `claimed_entropy_mismatch`,
+  `uniform_choice_mismatch`, `invalid_uniform`,
+  `missing_uniform`, `missing_claimed_kept`,
+  `missing_claimed_probabilities`,
+  `banned_token_kept`, `banned_token_chosen`,
+  `all_candidates_banned`, `settings_changed`,
+  `model_mismatch`, `position_gap`,
+  `sequence_finished`, `draw_after_eos`,
+  `unknown_sequence`, `claimed_draws_mismatch`,
+  `chosen_not_a_candidate`, `empty_candidates`,
+  `token_out_of_vocabulary`, `incomplete_vocabulary`,
+  `candidate_capacity_exceeded`,
+  `draw_capacity_exceeded`, `entropy_exceeded`,
+  `duplicate_token`, `invalid_token_id`,
+  `invalid_position`, `invalid_chosen_token`,
+  `step_regression`, and `invalid_sampling_record`.
+  `sampling_contract` packages the grading as a
+  trajectory contract, and the CLI gains
+  `sampling trace.json` with vocabulary, ban,
+  temperature, cap, and requirement options.
+  `adjusted_logits`, `softmax_probabilities`,
+  `kept_tokens`, `renormalised`, `entropy`, and
+  `inverse_cdf_choice` expose the distribution
+  arithmetic.
+- Seeded benchmark scenario
+  `sampling-tail-token-chosen` joins the fault
+  benchmark: 39 of 39 faulty scenarios detected and
+  harm prevented, 0 false positives on 33 clean
+  scenarios. The seeded sampling cases catch 44 of 44
+  planted breaks with 0 false positives on 14 clean
+  near misses. Synthetic by construction; they show
+  the rules behave as stated, not how often real
+  samplers drift from their settings.
+- Honest limits: records are graded, not the model
+  behind the logits. A consistent draw can come from
+  the wrong prompt or checkpoint, missing candidates
+  are invisible unless the full vocabulary is
+  required, the declared filter order must match the
+  serving stack being graded, and a uniform variate
+  proves the chosen token matches that variate, not
+  that it came from the recorded seed.
+
 ## 0.34.0, 2027-01-01
 
 Paged KV contracts: a shared partly filled block is

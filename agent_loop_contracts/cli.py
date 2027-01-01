@@ -34,6 +34,7 @@ Commands:
   adapter      grade a trace for LoRA adapter rules
   search-tree  grade a trace for tree search rules
   paged-kv     grade a trace for paged KV block table rules
+  sampling     grade a trace for sampling distribution rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -130,6 +131,11 @@ from .paged_kv import (
     PagedKvLedger,
     PagedKvPolicy,
     check_paged_kv,
+)
+from .sampling import (
+    SamplingLedger,
+    SamplingPolicy,
+    check_sampling,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -1774,6 +1780,36 @@ def _paged_kv(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _sampling(trace_path, args) -> int:
+    banned = tuple(
+        int(part) for part in args.banned_token_ids.split(",")
+        if part.strip()) if args.banned_token_ids else ()
+    policy = SamplingPolicy(
+        vocab_size=args.vocab_size,
+        require_full_vocabulary=args.require_full_vocabulary,
+        banned_token_ids=banned,
+        allow_greedy=not args.no_greedy,
+        min_temperature=args.min_temperature,
+        max_temperature=args.max_temperature,
+        max_candidates=args.max_candidates,
+        max_draws_per_sequence=args.max_draws_per_sequence,
+        max_entropy=args.max_entropy,
+        eos_token_id=args.eos_token_id,
+        require_uniform=args.require_uniform,
+        require_claimed_kept=args.require_claimed_kept,
+        require_claimed_probabilities=(
+            args.require_claimed_probabilities),
+        pin_settings=not args.no_pin_settings,
+        pinned_model_id=args.pinned_model_id)
+    report = check_sampling(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -2924,6 +2960,63 @@ def main(argv=None) -> int:
     paged_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+
+    sampling_parser = sub.add_parser(
+        "sampling",
+        help="grade a trace for sampling distribution "
+             "rules",
+    )
+    sampling_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    sampling_parser.add_argument(
+        "--vocab-size", type=int,
+        help="declared vocabulary size")
+    sampling_parser.add_argument(
+        "--require-full-vocabulary", action="store_true",
+        help="require logits for the whole vocabulary")
+    sampling_parser.add_argument(
+        "--banned-token-ids", default="",
+        help="comma separated banned token ids")
+    sampling_parser.add_argument(
+        "--no-greedy", action="store_true",
+        help="refuse temperature zero draws")
+    sampling_parser.add_argument(
+        "--min-temperature", type=float, default=0.0,
+        help="lowest positive temperature (default 0)")
+    sampling_parser.add_argument(
+        "--max-temperature", type=float, default=2.0,
+        help="highest temperature (default 2)")
+    sampling_parser.add_argument(
+        "--max-candidates", type=int,
+        help="cap recorded candidates per draw")
+    sampling_parser.add_argument(
+        "--max-draws-per-sequence", type=int,
+        help="cap draws in one sequence")
+    sampling_parser.add_argument(
+        "--max-entropy", type=float,
+        help="cap renormalised entropy in nats")
+    sampling_parser.add_argument(
+        "--eos-token-id", type=int,
+        help="token that closes a sequence when chosen")
+    sampling_parser.add_argument(
+        "--require-uniform", action="store_true",
+        help="require a uniform variate per draw")
+    sampling_parser.add_argument(
+        "--require-claimed-kept", action="store_true",
+        help="require a claimed kept set per draw")
+    sampling_parser.add_argument(
+        "--require-claimed-probabilities",
+        action="store_true",
+        help="require claimed probabilities per draw")
+    sampling_parser.add_argument(
+        "--no-pin-settings", action="store_true",
+        help="allow settings to change mid sequence")
+    sampling_parser.add_argument(
+        "--pinned-model-id",
+        help="model id every draw must name")
+    sampling_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2998,6 +3091,8 @@ def main(argv=None) -> int:
             return _search_tree(args.trace, args)
         if args.command == "paged-kv":
             return _paged_kv(args.trace, args)
+        if args.command == "sampling":
+            return _sampling(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,
