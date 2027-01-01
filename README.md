@@ -78,8 +78,12 @@ instead of shipped, hold a LoRA adapter to adapter contracts so an
 adapter trained on one base cannot be served on another, scaling and
 trainable share recompute from rank and alpha, a merged adapter still
 in the serving stack is refused as a double counted delta, and stacked
-adapters are held to combined rank and delta norm bounds, and diff
-trajectories before you ship a change.
+adapters are held to combined rank and delta norm bounds, hold tree
+search to search tree contracts so selection scores recompute from visits
+and value sums, a pending selection is the branch the rollout follows,
+backup writes the mean instead of the best reward seen, and the finished
+child is the winner under the declared rule, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -200,6 +204,7 @@ python3 examples/beam.py
 python3 examples/batching.py
 python3 examples/quantization.py
 python3 examples/adapter.py
+python3 examples/search_tree.py
 ```
 
 Requires Python 3.10 or newer.
@@ -2968,6 +2973,87 @@ adapters stacked inside their caps. Synthetic by construction; they
 show the rules behave as stated, not how often real serving stacks
 double count a delta.
 
+### Search tree contracts
+
+Tree search over model proposals, the Monte Carlo tree search family
+behind a large share of reasoning-time compute, fails quietly. The
+exploration bonus is recomputed from visit counts at every selection, so
+an off-by-one in the parent count changes which branch gets explored and
+nothing downstream notices. A backup that writes the maximum reward
+instead of the mean inflates a branch every time it is visited. A child
+expanded under a terminal node, a second child carrying the same action,
+or a state that repeats an ancestor turns the tree into a graph with a
+cycle in it. And the final choice is often read off by a different rule
+than the one the run declared, most visits in the write-up and highest
+mean in the code.
+
+The mechanism is an open, expand, select, simulate, and finish record
+stream checked against a declared policy. The policy requires the
+exploration constant and the simulation budget. Selection scores
+recompute from recorded visits and value sums under the declared mode:
+UCB, where an unvisited child scores infinity and must be taken before
+any visited sibling, or PUCT, where a declared prior weights the bonus
+and sibling priors must sum to at most one. A select record must name
+the argmax child under the declared tie break, must be based on the
+current simulation count, and stays pending until a simulation through
+that parent follows it. A simulation record carries the path from the
+root and one reward; the path must follow parent links, take the argmax
+child at every expanded node, stop at a leaf or a terminal node, and the
+reward backs up with the declared discount, so claimed visits, value
+sums, and mean values recompute. Expansion refuses a terminal parent, a
+duplicate action, a state hash that repeats an ancestor, and any node
+past the depth, branching, or node caps. Finish must name the winner
+under the declared final rule, most visits or highest mean, after the
+minimum simulations and with every root child visited, and a decisive
+finish must put the winner out of reach of the remaining budget.
+
+```python
+from agent_loop_contracts import SearchLedger, SearchPolicy
+
+ledger = SearchLedger(SearchPolicy(
+    exploration_c=1.0, max_simulations=20,
+    min_simulations_to_finish=4))
+ledger.verify_open(0, "root")
+ledger.verify_expand(1, "root", "a", "go-a", prior=0.6)
+ledger.verify_expand(2, "root", "b", "go-b", prior=0.4)
+ledger.verify_simulation(3, ["root", "a"], 1.0)
+ledger.verify_simulation(4, ["root", "b"], 0.0)
+ledger.verify_simulation(5, ["root", "a"], 1.0)
+ledger.verify_simulation(6, ["root", "a"], 0.0)
+# finishing with "b" is refused as chosen_not_winner:
+# "a" won three visits to one under the declared rule
+ledger.verify_finish(7, "a", claimed_margin=2)
+```
+
+`SearchPolicy` requires the exploration constant and simulation budget.
+Selection mode, reward bounds, discount, tree shape caps, final rule, tie
+break, finish minimum, decisive finish, and selection enforcement are
+declared switches. `check_search_tree` grades a recorded run from
+`search_open`, `search_expand`, `search_select`, `search_simulation`, and
+`search_finish` records, with the move name in `action_name` on expand
+records, `search_tree_contract` packages the grading as a trajectory
+contract, and the CLI gains `search-tree trace.json --exploration-c X
+--max-simulations N` with selection, reward, shape, and finish options.
+
+Honest limits. These contracts grade recorded node ids, actions, priors,
+paths, and rewards, not the states or the model behind them: a reward
+inside the bounds can still be wrong and a state hash only proves the
+record named the same string. The selection rule is one declared variant,
+so virtual loss for parallel rollouts, progressive widening, and
+transposition tables will not match, and the argmax rule refuses schemes
+that deliberately sample a non-argmax child. The decisive bound is
+optimistic for the runner-up, so it can refuse a finish whose winner
+would have held. Finish means the recorded evidence met the declared
+gate, not that the chosen branch is right.
+
+Seeded example, `python3 examples/search_tree.py`: finishing with the
+losing branch is refused by name, finishing with the winner is accepted
+with its margin recomputed, and the seeded cases catch 33 of 33 planted
+breaks with 0 false positives on 10 clean near misses, including priors
+summing to exactly one, a terminal leaf, discounted backup claims, and a
+budget exactly spent. Synthetic by construction; they show the rules
+behave as stated, not how often real searches pick the wrong branch.
+
 ## CLI
 
 ```bash
@@ -3183,14 +3269,31 @@ agent-loop-contracts adapter trace.json
                             [--max-serving-weight X]
                             [--no-merge]
                             [--json]
+agent-loop-contracts search-tree trace.json
+                            --exploration-c X
+                            --max-simulations N
+                            [--selection-mode ucb|puct]
+                            [--reward-min X] [--reward-max X]
+                            [--discount X]
+                            [--max-depth N] [--max-nodes N]
+                            [--max-branching N]
+                            [--final-rule most_visits|highest_q]
+                            [--tie-break first_expanded|lowest_id]
+                            [--min-simulations-to-finish N]
+                            [--require-decisive]
+                            [--allow-unvisited-root-child]
+                            [--no-enforce-selection]
+                            [--allow-rollout-from-expanded]
+                            [--allow-ancestor-state]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-six faulty agents and
-thirty clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-seven faulty agents and
+thirty-one clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -3237,19 +3340,20 @@ batch as fairly scheduled, and a serving loop promoting an int8 artifact
 after a window saturating four percent of a layer against a one percent
 cap and publishing it as drift checked, and a serving loop merging a
 LoRA adapter into the base, leaving it in the serving stack so its
-delta applies twice, and publishing the result as adapter checked. A
-plain loop with no
+delta applies twice, and publishing the result as adapter checked, and a
+reasoning loop finishing with the branch that lost three visits to one
+and publishing it as the search winner. A plain loop with no
 contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 36 of 36 faulty scenarios |
-| Faults detected | 36 of 36 (100%) |
-| Harm prevented | 36 of 36 (100%) |
-| Rollback verified | 36 of 36 detected runs (100%) |
-| False positives | 0 of 30 clean scenarios (0%) |
+| Baseline harm stood | 37 of 37 faulty scenarios |
+| Faults detected | 37 of 37 (100%) |
+| Harm prevented | 37 of 37 (100%) |
+| Rollback verified | 37 of 37 detected runs (100%) |
+| False positives | 0 of 31 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3407,7 +3511,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1242 tests, standard library only, no network.
+1283 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -3426,7 +3530,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.32.0},
+  version = {0.33.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

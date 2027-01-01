@@ -99,8 +99,12 @@ one base cannot be served on another, scaling and
 trainable share recompute from rank and alpha, a merged
 adapter still in the serving stack is refused as a
 double counted delta, and stacked adapters are held to
-combined rank and delta norm bounds. Diff trajectories
-before shipping a change.
+combined rank and delta norm bounds. Hold tree search
+to search tree contracts, so selection scores recompute
+from visits and value sums, a pending selection is the
+branch the rollout follows, backup writes the mean, and
+the finished child is the winner under the declared
+rule. Diff trajectories before shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -475,6 +479,19 @@ from .adapter import (
     evaluate_adapter,
     seeded_adapter_cases,
 )
+from .search_tree import (
+    SearchDecision,
+    SearchFinding,
+    SearchLedger,
+    SearchPolicy,
+    SearchReport,
+    check_search_tree,
+    evaluate_search_tree,
+    puct_score,
+    search_tree_contract,
+    seeded_search_tree_cases,
+    ucb_score,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -506,7 +523,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 
 __all__ = [
     "__version__",
@@ -735,6 +752,17 @@ __all__ = [
     "check_adapter",
     "evaluate_adapter",
     "seeded_adapter_cases",
+    "SearchDecision",
+    "SearchFinding",
+    "SearchLedger",
+    "SearchPolicy",
+    "SearchReport",
+    "check_search_tree",
+    "evaluate_search_tree",
+    "puct_score",
+    "search_tree_contract",
+    "seeded_search_tree_cases",
+    "ucb_score",
     "check_quantization",
     "evaluate_quantization",
     "seeded_quantization_cases",

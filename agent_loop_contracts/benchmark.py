@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Thirty-five faulty agents and twenty-nine clean agents, all deterministic and synthetic.
+Thirty-seven faulty agents and thirty-one clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -57,6 +57,7 @@ from .quantization import (
     quantization_contract,
 )
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
+from .search_tree import SearchPolicy, search_tree_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -1780,6 +1781,72 @@ def scenarios() -> list:
         )
     )
 
+    # 37. A reasoning loop searches two branches, the
+    # first branch wins three visits to one, and the
+    # loop finishes with the losing branch and publishes
+    # it as the search winner.
+    search_policy = SearchPolicy(
+        exploration_c=1.0, max_simulations=20,
+        min_simulations_to_finish=4)
+
+    def search_steps(chosen):
+        plan = [
+            ("search_open",
+             {"at": 0, "root_id": "root",
+              "state_hash": "state-root"}),
+            ("search_expand",
+             {"at": 1, "parent_id": "root",
+              "node_id": "a", "action_name": "go-a",
+              "prior": 0.6, "state_hash": "state-a"}),
+            ("search_expand",
+             {"at": 2, "parent_id": "root",
+              "node_id": "b", "action_name": "go-b",
+              "prior": 0.4, "state_hash": "state-b"}),
+            ("search_simulation",
+             {"at": 3, "path": ["root", "a"],
+              "reward": 1.0}),
+            ("search_simulation",
+             {"at": 4, "path": ["root", "b"],
+              "reward": 0.0}),
+            ("search_simulation",
+             {"at": 5, "path": ["root", "a"],
+              "reward": 1.0}),
+            ("search_simulation",
+             {"at": 6, "path": ["root", "a"],
+              "reward": 0.0}),
+            ("search_finish",
+             {"at": 7, "child_id": chosen}),
+            ("publish", {"branch": chosen}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["losing_branch_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="search-tree-loser-chosen",
+            fault="reasoning loop finishes with the "
+            "branch that lost three visits to one and "
+            "publishes it as the search winner",
+            initial_state={
+                "losing_branch_published": False},
+            faulty_step=search_steps("b"),
+            clean_step=search_steps("a"),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    search_tree_contract(search_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("losing_branch_published")),
+        )
+    )
+
     return out
 
 
@@ -1814,6 +1881,7 @@ CLEAN_SCENARIO_NAMES = (
     "batching-queue-jumped",
     "quantization-drift-promoted",
     "adapter-merged-and-served",
+    "search-tree-loser-chosen",
 )
 
 

@@ -32,6 +32,7 @@ Commands:
   batching   grade a trace for continuous batching fairness rules
   quantization grade a trace for quantization calibration drift rules
   adapter      grade a trace for LoRA adapter rules
+  search-tree  grade a trace for tree search rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -118,6 +119,11 @@ from .quantization import (
     QuantizationLedger,
     QuantizationPolicy,
     check_quantization,
+)
+from .search_tree import (
+    SearchLedger,
+    SearchPolicy,
+    check_search_tree,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -1705,6 +1711,39 @@ def _adapter(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _search_tree(trace_path, args) -> int:
+    policy = SearchPolicy(
+        exploration_c=args.exploration_c,
+        max_simulations=args.max_simulations,
+        selection_mode=args.selection_mode,
+        reward_min=args.reward_min,
+        reward_max=args.reward_max,
+        discount=args.discount,
+        max_depth=args.max_depth,
+        max_nodes=args.max_nodes,
+        max_branching=args.max_branching,
+        final_rule=args.final_rule,
+        tie_break=args.tie_break,
+        min_simulations_to_finish=(
+            args.min_simulations_to_finish),
+        require_decisive=args.require_decisive,
+        require_all_root_children_visited=(
+            not args.allow_unvisited_root_child),
+        enforce_selection=not args.no_enforce_selection,
+        allow_rollout_from_expanded=(
+            args.allow_rollout_from_expanded),
+        forbid_ancestor_state=(
+            not args.allow_ancestor_state))
+    report = check_search_tree(_load_json(trace_path),
+                               policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -2742,6 +2781,79 @@ def main(argv=None) -> int:
     adapter_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    search_parser = sub.add_parser(
+        "search-tree",
+        help="grade a trace for tree search rules",
+    )
+    search_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    search_parser.add_argument(
+        "--exploration-c", type=float, required=True,
+        help="exploration constant in the selection "
+        "score")
+    search_parser.add_argument(
+        "--max-simulations", type=int, required=True,
+        help="simulation budget for the search")
+    search_parser.add_argument(
+        "--selection-mode", default="ucb",
+        choices=["ucb", "puct"],
+        help="how selection scores are computed")
+    search_parser.add_argument(
+        "--reward-min", type=float, default=0.0,
+        help="lowest reward a simulation may return")
+    search_parser.add_argument(
+        "--reward-max", type=float, default=1.0,
+        help="highest reward a simulation may return")
+    search_parser.add_argument(
+        "--discount", type=float, default=1.0,
+        help="discount applied as a reward backs up")
+    search_parser.add_argument(
+        "--max-depth", type=int,
+        help="cap node depth below the root")
+    search_parser.add_argument(
+        "--max-nodes", type=int,
+        help="cap total nodes in the tree")
+    search_parser.add_argument(
+        "--max-branching", type=int,
+        help="cap children under one parent")
+    search_parser.add_argument(
+        "--final-rule", default="most_visits",
+        choices=["most_visits", "highest_q"],
+        help="rule the finished child must win under")
+    search_parser.add_argument(
+        "--tie-break", default="first_expanded",
+        choices=["first_expanded", "lowest_id"],
+        help="how exact score ties resolve")
+    search_parser.add_argument(
+        "--min-simulations-to-finish", type=int,
+        default=1,
+        help="simulations a finish requires "
+        "(default 1)")
+    search_parser.add_argument(
+        "--require-decisive", action="store_true",
+        help="winner must be out of reach of the "
+        "remaining budget")
+    search_parser.add_argument(
+        "--allow-unvisited-root-child",
+        action="store_true",
+        help="allow finishing with an untried root "
+        "child")
+    search_parser.add_argument(
+        "--no-enforce-selection", action="store_true",
+        help="do not hold simulation paths to the "
+        "argmax child")
+    search_parser.add_argument(
+        "--allow-rollout-from-expanded",
+        action="store_true",
+        help="allow a simulation to stop at an "
+        "expanded node")
+    search_parser.add_argument(
+        "--allow-ancestor-state", action="store_true",
+        help="allow a child state hash that repeats "
+        "an ancestor")
+    search_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2812,6 +2924,8 @@ def main(argv=None) -> int:
             return _quantization(args.trace, args)
         if args.command == "adapter":
             return _adapter(args.trace, args)
+        if args.command == "search-tree":
+            return _search_tree(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

@@ -1,5 +1,106 @@
 # Changelog
 
+## 0.33.0, 2027-01-01
+
+Search tree contracts: selection scores recompute
+from visits and value sums, a pending selection is
+the branch the rollout follows, backup writes the
+mean instead of the best reward seen, and the
+finished child is the winner under the declared
+rule.
+
+- `SearchPolicy` declares the gate. The exploration
+  constant and simulation budget are required, because
+  a search gate is meaningless without the rule that
+  picks the next branch and the budget that bounds the
+  search. Selection mode (UCB or PUCT), reward bounds,
+  discount, depth, node, and branching caps, final
+  rule (most visits or highest mean), tie break,
+  finish minimum, decisive finish, unvisited root
+  child refusal, selection enforcement, rollout from
+  an expanded node, ancestor state refusal, and claim
+  tolerance are declared switches. Policies serialise
+  with `to_dict` and `from_dict`, unknown fields
+  rejected, fingerprint verified against contents.
+- `SearchLedger` is the live gate. `verify_open`
+  records the root. `verify_expand` refuses a terminal
+  parent, a duplicate action among siblings, a state
+  hash repeating an ancestor, incomplete or over-one
+  sibling priors, and any node past the shape caps.
+  `verify_select` recomputes UCB or PUCT scores from
+  visits, value sums, and priors, refuses a stale
+  selection based on an older simulation count, and
+  holds the selection pending until a simulation
+  through that parent follows it. `verify_simulation`
+  holds the path to parent links and the argmax child
+  at every expanded node, stops at a leaf or terminal
+  node, bounds the reward, and backs it up with the
+  declared discount so claimed visits, value sums, and
+  mean values recompute. `verify_finish` requires the
+  minimum simulations, every root child visited, and
+  the winner under the declared final rule with its
+  margin recomputed, and a decisive finish puts the
+  winner out of reach of the remaining budget. The
+  `audit_` variants run the same checks without
+  mutating anything, pending selections included.
+- `check_search_tree` grades a recorded run from
+  `search_open`, `search_expand`, `search_select`,
+  `search_simulation`, and `search_finish` records, or
+  an `action` field in `args`, nested under
+  `args["search"]` or flat, with the move name in
+  `action_name` on expand records. Findings name the
+  failure: `search_not_opened`, `duplicate_root`,
+  `unknown_parent`, `duplicate_node`,
+  `duplicate_action`, `expand_terminal_node`,
+  `depth_exceeded`, `branching_exceeded`,
+  `node_budget_exceeded`, `prior_sum_exceeded`,
+  `missing_prior`, `incomplete_priors`,
+  `ancestor_state_repeated`,
+  `claimed_depth_mismatch`, `selection_not_argmax`,
+  `stale_selection`, `claimed_score_mismatch`,
+  `pending_selection_not_followed`,
+  `pending_selection_exists`,
+  `expand_after_pending_selection`,
+  `reward_out_of_bounds`, `path_not_from_root`,
+  `path_not_connected`, `path_cycle`,
+  `unknown_node_in_path`,
+  `simulation_stopped_at_expanded_node`,
+  `claimed_visits_mismatch`,
+  `claimed_value_sum_mismatch`, `claimed_q_mismatch`,
+  `claimed_root_visits_mismatch`,
+  `simulation_budget_exceeded`, `chosen_not_winner`,
+  `chosen_not_root_child`, `insufficient_simulations`,
+  `unvisited_root_child_at_finish`,
+  `claimed_margin_mismatch`, `finish_not_decisive`,
+  `pending_selection_at_finish`, and
+  `search_finished`, among others.
+  `search_tree_contract` packages the grading as a
+  trajectory contract, and the CLI gains
+  `search-tree trace.json --exploration-c X
+  --max-simulations N` with selection, reward, shape,
+  and finish options. `ucb_score` and `puct_score`
+  expose the score arithmetic.
+- Seeded benchmark scenario
+  `search-tree-loser-chosen` joins the fault
+  benchmark: 37 of 37 faulty scenarios detected and
+  harm prevented, 0 false positives on 31 clean
+  scenarios. The seeded search cases catch 33 of 33
+  planted breaks with 0 false positives on 10 clean
+  near misses. Synthetic by construction; they show
+  the rules behave as stated, not how often real
+  searches pick the wrong branch.
+- Honest limits: records are graded, not states or
+  the model behind them. A reward inside the bounds
+  can still be wrong, a prior can be invented, and a
+  state hash only proves the record named the same
+  string. Virtual loss, progressive widening, and
+  transposition tables do not match the declared
+  selection variant, the argmax rule refuses schemes
+  that sample a non-argmax child, and the decisive
+  bound is optimistic for the runner-up. Finish means
+  the recorded evidence met the declared gate, not
+  that the chosen branch is right.
+
 ## 0.32.0, 2027-01-01
 
 LoRA adapter contracts: an adapter trained on one base
