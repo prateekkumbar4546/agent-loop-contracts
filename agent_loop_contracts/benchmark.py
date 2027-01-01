@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Thirty-seven faulty agents and thirty-one clean agents, all deterministic and synthetic.
+Thirty-eight faulty agents and thirty-two clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -58,6 +58,7 @@ from .quantization import (
 )
 from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .search_tree import SearchPolicy, search_tree_contract
+from .paged_kv import PagedKvPolicy, paged_kv_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -1847,6 +1848,58 @@ def scenarios() -> list:
         )
     )
 
+    # 38. A serving loop forks a sequence, appends to
+    # the fork inside the shared partly filled last
+    # block with no copy-on-write split, and publishes
+    # the result as if the other sequence's prefix
+    # were untouched.
+    paged_policy = PagedKvPolicy(
+        block_size_tokens=16, num_blocks=8)
+
+    def paged_steps(copy_block):
+        append_args = {"at": 2, "sequence_id": "b",
+                       "added_tokens": 1, "block_ids": []}
+        if copy_block is not None:
+            append_args["copy_block_id"] = copy_block
+        plan = [
+            ("kv_open",
+             {"at": 0, "sequence_id": "a", "tokens": 20,
+              "block_ids": [0, 1]}),
+            ("kv_fork",
+             {"at": 1, "parent_id": "a", "child_id": "b"}),
+            ("kv_append", append_args),
+            ("publish", {"sequence": "b"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["shared_prefix_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="paged-kv-shared-block-written",
+            fault="serving loop appends to a fork inside "
+            "the shared partly filled last block with no "
+            "copy-on-write split and publishes the "
+            "result as prefix safe",
+            initial_state={
+                "shared_prefix_published": False},
+            faulty_step=paged_steps(None),
+            clean_step=paged_steps(2),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    paged_kv_contract(paged_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("shared_prefix_published")),
+        )
+    )
+
     return out
 
 
@@ -1882,6 +1935,7 @@ CLEAN_SCENARIO_NAMES = (
     "quantization-drift-promoted",
     "adapter-merged-and-served",
     "search-tree-loser-chosen",
+    "paged-kv-shared-block-written",
 )
 
 

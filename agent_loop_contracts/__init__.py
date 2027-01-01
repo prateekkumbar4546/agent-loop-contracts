@@ -104,7 +104,13 @@ to search tree contracts, so selection scores recompute
 from visits and value sums, a pending selection is the
 branch the rollout follows, backup writes the mean, and
 the finished child is the winner under the declared
-rule. Diff trajectories before shipping a change.
+rule. Hold a paged KV cache to block table contracts,
+so a shared partly filled block is copied on write
+instead of rewritten in place, reference counts match
+the tables naming each block, admission leaves the
+declared reserve free, and a pool cannot close with
+blocks still referenced. Diff trajectories before
+shipping a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 """
@@ -492,6 +498,19 @@ from .search_tree import (
     seeded_search_tree_cases,
     ucb_score,
 )
+from .paged_kv import (
+    PagedKvDecision,
+    PagedKvFinding,
+    PagedKvLedger,
+    PagedKvPolicy,
+    PagedKvReport,
+    blocks_for_tokens,
+    check_paged_kv,
+    evaluate_paged_kv,
+    internal_fragmentation,
+    paged_kv_contract,
+    seeded_paged_kv_cases,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -523,7 +542,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.33.0"
+__version__ = "0.34.0"
 
 __all__ = [
     "__version__",
@@ -752,6 +771,17 @@ __all__ = [
     "check_adapter",
     "evaluate_adapter",
     "seeded_adapter_cases",
+    "PagedKvDecision",
+    "PagedKvFinding",
+    "PagedKvLedger",
+    "PagedKvPolicy",
+    "PagedKvReport",
+    "blocks_for_tokens",
+    "check_paged_kv",
+    "evaluate_paged_kv",
+    "internal_fragmentation",
+    "paged_kv_contract",
+    "seeded_paged_kv_cases",
     "SearchDecision",
     "SearchFinding",
     "SearchLedger",

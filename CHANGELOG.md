@@ -1,5 +1,94 @@
 # Changelog
 
+## 0.34.0, 2027-01-01
+
+Paged KV contracts: a shared partly filled block is
+copied on write instead of rewritten in place,
+reference counts match the tables naming each block,
+admission leaves the declared reserve free, and a
+pool cannot close with blocks still referenced.
+
+- `PagedKvPolicy` declares the gate. The block size
+  in tokens and the number of physical blocks are
+  required, because a paging gate is meaningless
+  without the page size and the pool it pages into.
+  Reserve blocks, append into reserve, live sequence
+  and per sequence caps, allocation mode (any or
+  lowest first), copy-on-write enforcement, and
+  claim tolerance are declared switches. Policies
+  serialise with `to_dict` and `from_dict`, unknown
+  fields rejected, fingerprint verified against
+  contents.
+- `PagedKvLedger` is the live gate. `verify_open`
+  requires exactly the blocks the token count needs,
+  each inside the pool and currently free, and
+  admission must leave the reserve untouched.
+  `verify_append` requires exactly the new blocks
+  the grown token count needs, and an append into a
+  shared partly filled last block must name a
+  copy-on-write replacement, while appending past a
+  shared full block needs no copy. `verify_fork`
+  shares the whole table and raises every reference
+  count by one. `verify_truncate` frees exactly the
+  suffix blocks the shorter token count drops.
+  `verify_finish` releases the table, a block returns
+  to the free pool only when its last reference goes,
+  and a finished sequence id cannot be reused.
+  `verify_snapshot` recomputes claimed free and
+  allocated blocks, utilisation, fragmentation, and
+  reference counts from the tables, and
+  `verify_close` refuses while any sequence is live.
+  The `audit_` variants run the same checks without
+  mutating anything.
+- `check_paged_kv` grades a recorded run from
+  `kv_open`, `kv_append`, `kv_fork`, `kv_truncate`,
+  `kv_finish`, `kv_snapshot`, and `kv_close`
+  records, or an `action` field in `args`, nested
+  under `args["paged_kv"]` or flat. Findings name the
+  failure: `block_count_mismatch`,
+  `block_already_allocated`, `block_out_of_pool`,
+  `duplicate_block_in_table`, `reserve_breached`,
+  `sequence_capacity_exceeded`,
+  `sequence_blocks_exceeded`,
+  `sequence_tokens_exceeded`,
+  `allocation_not_lowest_first`, `unknown_sequence`,
+  `sequence_finished`, `sequence_id_reused`,
+  `duplicate_sequence`, `invalid_append`,
+  `shared_block_written`, `copy_without_sharing`,
+  `truncate_not_shorter`, `claimed_freed_mismatch`,
+  `claimed_released_mismatch`,
+  `claimed_block_table_mismatch`,
+  `claimed_refcount_mismatch`,
+  `claimed_tokens_mismatch`, `claimed_free_mismatch`,
+  `claimed_utilisation_mismatch`,
+  `claimed_fragmentation_mismatch`,
+  `close_with_live_sequences`, and `pool_closed`,
+  among others. `paged_kv_contract` packages the
+  grading as a trajectory contract, and the CLI
+  gains `paged-kv trace.json --block-size-tokens N
+  --num-blocks N` with reserve, cap, and allocation
+  options. `blocks_for_tokens` and
+  `internal_fragmentation` expose the paging
+  arithmetic.
+- Seeded benchmark scenario
+  `paged-kv-shared-block-written` joins the fault
+  benchmark: 38 of 38 faulty scenarios detected and
+  harm prevented, 0 false positives on 32 clean
+  scenarios. The seeded paged KV cases catch 33 of
+  33 planted breaks with 0 false positives on 10
+  clean near misses. Synthetic by construction; they
+  show the rules behave as stated, not how often
+  real pools alias a block.
+- Honest limits: records are graded, not tensors. A
+  consistent table can point at another sequence's
+  bytes, eviction, swapping, prefix hashing, and the
+  attention kernel are not seen, and reference
+  counts cover only tables the ledger has seen. The
+  reserve is a declared admission rule, not a claim
+  about what reserve a real pool needs, and close
+  means the recorded pool drained, not that device
+  memory was returned.
+
 ## 0.33.0, 2027-01-01
 
 Search tree contracts: selection scores recompute

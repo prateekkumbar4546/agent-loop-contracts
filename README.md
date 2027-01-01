@@ -82,8 +82,13 @@ adapters are held to combined rank and delta norm bounds, hold tree
 search to search tree contracts so selection scores recompute from visits
 and value sums, a pending selection is the branch the rollout follows,
 backup writes the mean instead of the best reward seen, and the finished
-child is the winner under the declared rule, and diff trajectories
-before you ship a change.
+child is the winner under the declared rule, hold a paged
+KV cache to block table contracts so a shared partly filled
+block is copied on write instead of rewritten in place,
+reference counts match the tables naming each block,
+admission leaves the declared reserve free, and a pool
+cannot close with blocks still referenced, and diff
+trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -205,6 +210,7 @@ python3 examples/batching.py
 python3 examples/quantization.py
 python3 examples/adapter.py
 python3 examples/search_tree.py
+python3 examples/paged_kv.py
 ```
 
 Requires Python 3.10 or newer.
@@ -3054,6 +3060,84 @@ summing to exactly one, a terminal leaf, discounted backup claims, and a
 budget exactly spent. Synthetic by construction; they show the rules
 behave as stated, not how often real searches pick the wrong branch.
 
+### Paged KV contracts
+
+Paged attention stores each sequence's key and value state in fixed
+size physical blocks named by a per sequence block table, so a fork
+shares blocks instead of copying memory. The failures are accounting
+failures. A block handed to two sequences that did not fork from each
+other aliases two unrelated contexts into one piece of memory. A
+forked sequence that appends into a shared, partly filled last block
+without a copy-on-write split rewrites the other sequence's prefix in
+place. A reference count that drifts from the number of tables naming
+a block frees memory still in use or leaks it until the pool runs dry
+mid batch. A table one block short for the recorded token count
+writes past the allocation, and one block long strands capacity the
+scheduler thinks is free.
+
+The mechanism is an open, append, fork, truncate, finish, snapshot,
+and close record stream checked against a declared policy. The policy
+requires the block size in tokens and the number of physical blocks.
+Opening a sequence must name exactly the blocks its token count
+needs, each inside the pool and currently free, and admission must
+leave the declared reserve of free blocks untouched. Appending must
+name exactly the new blocks the grown token count needs. When the
+last block is shared and partly filled, the record must name a
+copy-on-write replacement; appending past a shared full block needs
+no copy, because the write lands in a fresh block. Forking shares
+the whole table and raises every reference count by one. Truncating
+frees exactly the suffix blocks the shorter token count no longer
+needs. Finishing releases the table, a block returns to the free
+pool only when its last reference goes, and a finished sequence id
+cannot be reused. A snapshot's claimed free blocks, utilisation,
+fragmentation, and reference counts recompute from the tables, and
+closing refuses while any sequence is live.
+
+```python
+from agent_loop_contracts import PagedKvLedger, PagedKvPolicy
+
+ledger = PagedKvLedger(PagedKvPolicy(
+    block_size_tokens=16, num_blocks=8, reserve_blocks=1))
+ledger.verify_open(0, "a", 20, [0, 1])
+ledger.verify_fork(1, "a", "b")
+# appending to "b" in place is refused as shared_block_written:
+# both tables name partly filled block 1
+ledger.verify_append(2, "b", 1, [], copy_block_id=2)
+ledger.verify_finish(3, "a")
+ledger.verify_finish(4, "b")
+ledger.verify_close(5)
+```
+
+`PagedKvPolicy` requires the block size and pool size. Reserve,
+append into reserve, live sequence and per sequence caps, allocation
+mode (`any` or `lowest_first`), and copy-on-write enforcement are
+declared switches. `check_paged_kv` grades a recorded run from
+`kv_open`, `kv_append`, `kv_fork`, `kv_truncate`, `kv_finish`,
+`kv_snapshot`, and `kv_close` records, `paged_kv_contract` packages
+the grading as a trajectory contract, and the CLI gains
+`paged-kv trace.json --block-size-tokens N --num-blocks N` with
+reserve, cap, and allocation options. `blocks_for_tokens` and
+`internal_fragmentation` expose the paging arithmetic.
+
+Honest limits. These contracts grade recorded block ids, token
+counts, and tables, not the tensors behind them: a consistent table
+can still point at bytes belonging to another sequence, and nothing
+here sees eviction, swapping, prefix hashing, or the attention
+kernel. Reference counts are derived from the tables the ledger has
+seen, so a sequence that never records its table is invisible. The
+reserve is a declared admission rule, not a claim about what reserve
+a real pool needs. Close means the recorded pool drained, not that
+device memory was returned.
+
+Seeded example, `python3 examples/paged_kv.py`: appending to a fork
+in place is refused by name, the copy-on-write append is accepted
+with its table recomputed, and the seeded cases catch 33 of 33
+planted breaks with 0 false positives on 10 clean near misses,
+including admission exactly at the reserve, an append past a shared
+full block with no copy, and a shared block surviving one finish.
+Synthetic by construction; they show the rules behave as stated,
+not how often real pools alias a block.
+
 ## CLI
 
 ```bash
@@ -3286,14 +3370,25 @@ agent-loop-contracts search-tree trace.json
                             [--allow-rollout-from-expanded]
                             [--allow-ancestor-state]
                             [--json]
+agent-loop-contracts paged-kv trace.json
+                            --block-size-tokens N
+                            --num-blocks N
+                            [--reserve-blocks N]
+                            [--no-append-into-reserve]
+                            [--max-sequences N]
+                            [--max-blocks-per-sequence N]
+                            [--max-sequence-tokens N]
+                            [--allocation-mode any|lowest_first]
+                            [--no-copy-on-write]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-seven faulty agents and
-thirty-one clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs thirty-eight faulty agents and
+thirty-two clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -3342,18 +3437,21 @@ cap and publishing it as drift checked, and a serving loop merging a
 LoRA adapter into the base, leaving it in the serving stack so its
 delta applies twice, and publishing the result as adapter checked, and a
 reasoning loop finishing with the branch that lost three visits to one
-and publishing it as the search winner. A plain loop with no
+and publishing it as the search winner, and a serving loop appending to
+a fork inside the shared partly filled last KV block with no
+copy-on-write split and publishing the result as prefix safe. A plain
+loop with no
 contracts is the baseline.
 
 Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 37 of 37 faulty scenarios |
-| Faults detected | 37 of 37 (100%) |
-| Harm prevented | 37 of 37 (100%) |
-| Rollback verified | 37 of 37 detected runs (100%) |
-| False positives | 0 of 31 clean scenarios (0%) |
+| Baseline harm stood | 38 of 38 faulty scenarios |
+| Faults detected | 38 of 38 (100%) |
+| Harm prevented | 38 of 38 (100%) |
+| Rollback verified | 38 of 38 detected runs (100%) |
+| False positives | 0 of 32 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3500,6 +3598,10 @@ for evals on your own workload. The benchmark code is in
   can still be wrong, the stack bound is the loose triangle bound, and
   merge or serve means the evidence met the declared gate, not that
   the artifact is safe to ship.
+- Paged KV contracts grade recorded block ids, token counts, and
+  tables, not tensors. A consistent table can point at another
+  sequence's bytes, eviction and prefix hashing are not seen, and
+  reference counts cover only tables the ledger has seen.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -3511,7 +3613,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1283 tests, standard library only, no network.
+1325 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -3530,7 +3632,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.33.0},
+  version = {0.34.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

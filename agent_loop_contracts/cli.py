@@ -33,6 +33,7 @@ Commands:
   quantization grade a trace for quantization calibration drift rules
   adapter      grade a trace for LoRA adapter rules
   search-tree  grade a trace for tree search rules
+  paged-kv     grade a trace for paged KV block table rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -124,6 +125,11 @@ from .search_tree import (
     SearchLedger,
     SearchPolicy,
     check_search_tree,
+)
+from .paged_kv import (
+    PagedKvLedger,
+    PagedKvPolicy,
+    check_paged_kv,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -1744,6 +1750,30 @@ def _search_tree(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+
+def _paged_kv(trace_path, args) -> int:
+    policy = PagedKvPolicy(
+        block_size_tokens=args.block_size_tokens,
+        num_blocks=args.num_blocks,
+        reserve_blocks=args.reserve_blocks,
+        allow_append_into_reserve=(
+            not args.no_append_into_reserve),
+        max_sequences=args.max_sequences,
+        max_blocks_per_sequence=(
+            args.max_blocks_per_sequence),
+        max_sequence_tokens=args.max_sequence_tokens,
+        allocation_mode=args.allocation_mode,
+        require_copy_on_write=(
+            not args.no_copy_on_write))
+    report = check_paged_kv(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -2854,6 +2884,46 @@ def main(argv=None) -> int:
     search_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    paged_parser = sub.add_parser(
+        "paged-kv",
+        help="grade a trace for paged KV block table "
+             "rules",
+    )
+    paged_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    paged_parser.add_argument(
+        "--block-size-tokens", type=int, required=True,
+        help="tokens per physical KV block")
+    paged_parser.add_argument(
+        "--num-blocks", type=int, required=True,
+        help="physical blocks in the pool")
+    paged_parser.add_argument(
+        "--reserve-blocks", type=int, default=0,
+        help="free blocks admission must leave untouched "
+             "(default 0)")
+    paged_parser.add_argument(
+        "--no-append-into-reserve", action="store_true",
+        help="refuse appends that spend the reserve")
+    paged_parser.add_argument(
+        "--max-sequences", type=int,
+        help="cap live block tables")
+    paged_parser.add_argument(
+        "--max-blocks-per-sequence", type=int,
+        help="cap blocks in one table")
+    paged_parser.add_argument(
+        "--max-sequence-tokens", type=int,
+        help="cap tokens in one sequence")
+    paged_parser.add_argument(
+        "--allocation-mode", default="any",
+        choices=["any", "lowest_first"],
+        help="how new blocks must be chosen")
+    paged_parser.add_argument(
+        "--no-copy-on-write", action="store_true",
+        help="allow appending into a shared partly "
+             "filled block in place")
+    paged_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -2926,6 +2996,8 @@ def main(argv=None) -> int:
             return _adapter(args.trace, args)
         if args.command == "search-tree":
             return _search_tree(args.trace, args)
+        if args.command == "paged-kv":
+            return _paged_kv(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,
