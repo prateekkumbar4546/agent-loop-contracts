@@ -1,5 +1,38 @@
 # agent-loop-contracts
 
+Contracts for agent loops: check every step against stated rules,
+stop spend before it happens, and roll back to a verified checkpoint
+when a rule breaks. Standard library only, Python 3.10 or newer.
+
+## Try it in 60 seconds
+
+This project is not on PyPI yet, so install from the repository:
+
+```bash
+pip install git+https://github.com/prateekkumbar4546/agent-loop-contracts.git
+python3 -m agent_loop_contracts demo
+```
+
+Real output from the first demo, where a refund larger than the
+balance is refused and the state rolls back:
+
+```text
+Demo 1: a refund agent breaks an invariant and rolls back
+------------------------------------------------------------
+status: violation
+accepted steps: 0 of 1 recorded
+violations: 1
+rollbacks: 1 (verified: True)
+final state: {'balance': 100, 'refunded': False}
+  violation step 0 [invariant] non_negative(balance): balance must be >= 0, got -50
+```
+
+The full catalogue of contract families is below. Each family checks
+declared records against stated rules and names the specific mistake
+it finds. It does not run your model or your training job, so a pass
+means the records are consistent with the rules, not that the system
+behind them behaved.
+
 Contracts for agent loops. Grade every step, govern the budget before
 spend happens, roll back to a verified checkpoint when a contract fails,
 compile failure traces into regression evals, shrink a failing trace
@@ -192,8 +225,11 @@ paid, not refunded, balance intact.
 ## Install
 
 ```bash
-pip install agent-loop-contracts
+pip install git+https://github.com/prateekkumbar4546/agent-loop-contracts.git
 ```
+
+Not on PyPI yet. The command above installs the current release
+straight from this repository.
 
 Or run it straight from a checkout, since there are no dependencies:
 
