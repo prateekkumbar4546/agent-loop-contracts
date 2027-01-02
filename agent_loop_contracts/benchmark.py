@@ -1,6 +1,6 @@
 """Seeded fault benchmark.
 
-Thirty-eight faulty agents and thirty-two clean agents, all deterministic and synthetic.
+Forty-one faulty agents and thirty-five clean agents, all deterministic and synthetic.
 Each faulty agent plants one known fault. A plain loop with no contracts
 lets the harm stand. The contracted loop should detect the fault and
 keep the harmful state from becoming the final state, by rollback or by
@@ -61,6 +61,7 @@ from .search_tree import SearchPolicy, search_tree_contract
 from .paged_kv import PagedKvPolicy, paged_kv_contract
 from .sampling import SamplingPolicy, sampling_contract
 from .gradclip import GradClipPolicy, gradclip_contract
+from .rope import RopePolicy, rope_contract, apply_rope
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -1998,6 +1999,56 @@ def scenarios() -> list:
         )
     )
 
+    # 41. A serving loop decodes after a five token
+    # prefill but rotates the new token by its local
+    # index, leaving the vector unchanged, and publishes
+    # the output as position aware. The clean loop
+    # rotates at the absolute position, cache offset
+    # plus index.
+    rope_policy = RopePolicy()
+    rope_vector = [1.0, 0.5, -0.25, 2.0,
+                   0.75, -1.5, 0.125, 3.0]
+
+    def rope_steps(claimed_rotated):
+        plan = [
+            ("rope_token",
+             {"at": 0, "sequence_id": "seq", "index": 0,
+              "position": 5, "cache_offset": 5,
+              "vector": rope_vector,
+              "claimed_rotated": claimed_rotated}),
+            ("publish", {"sequence": "seq"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["offset_ignored_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="rope-cache-offset-ignored",
+            fault="serving loop rotates a decode token "
+            "by its local index instead of its absolute "
+            "position after the cached prefix and "
+            "publishes the output as position aware",
+            initial_state={
+                "offset_ignored_published": False},
+            faulty_step=rope_steps(list(rope_vector)),
+            clean_step=rope_steps(
+                apply_rope(rope_vector, 5)),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    rope_contract(rope_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("offset_ignored_published")),
+        )
+    )
+
     return out
 
 
@@ -2036,6 +2087,7 @@ CLEAN_SCENARIO_NAMES = (
     "paged-kv-shared-block-written",
     "sampling-tail-token-chosen",
     "gradclip-per-group-clipping",
+    "rope-cache-offset-ignored",
 )
 
 

@@ -99,8 +99,13 @@ the recorded group norms after unscaling, one shared
 coefficient scales every group instead of each group
 clipping to the cap on its own, and a non-finite
 gradient skips the step instead of being clipped into
-the weights, and diff trajectories before you ship a
-change.
+the weights, hold rotary position embeddings to rotary
+contracts so the rotation recomputes from the absolute
+position, cache offset plus local index, under the
+declared theta, layout, and scaling, and a decode token
+rotated by its local index instead of its position in
+the sequence is refused by name, and diff trajectories
+before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -225,6 +230,7 @@ python3 examples/search_tree.py
 python3 examples/paged_kv.py
 python3 examples/sampling.py
 python3 examples/gradclip.py
+python3 examples/rope.py
 ```
 
 Requires Python 3.10 or newer.
@@ -3321,6 +3327,84 @@ clip rate exactly at its cap. Synthetic by construction; they show
 the rules behave as stated, not how often real training loops
 misclip.
 
+### Rotary position embedding contracts
+
+Rotary position embeddings rotate each query and key pair by an
+angle set by the token position, and almost every way to get that
+wrong is silent. The classic serving bug is a decode step that
+rotates by the local index inside the new chunk instead of the
+absolute position, so the first decoded token after a prefill is
+rotated as if it were position zero and attends to the cached keys
+at the wrong relative angles. Rotating by the previous token's
+position, reversing the rotation direction, pairing dimensions
+interleaved when the checkpoint was trained half split, forgetting
+the position scaling a long context configuration declares, or
+rotating the pass through dimensions of a partial rotary model all
+produce plausible looking vectors with the right norm and the wrong
+geometry, so a norm check alone cannot see any of it.
+
+The mechanism is a token and finish record stream checked against a
+declared policy. Each token records its sequence, its local index
+inside the recorded chunk, its absolute position, the cache offset
+the chunk starts at, the vector before rotation, and whatever the
+loop claims it produced. The gate recomputes the per pair
+frequencies `theta ** (-2i / rotary_dim)`, the angles as effective
+position times frequency under the declared scaling (none, linear
+position interpolation, or NTK aware base growth), and the rotated
+vector under the declared layout. A claimed rotation that matches
+the local index, the previous or next position, the reversed
+direction, the other layout, or the unscaled position is named as
+that specific mistake. Positions must run consecutively from the
+declared cache offset, settings pin per sequence, and finishing
+checks the claimed token count and the last and next positions,
+which is the cache length the next chunk must start from.
+
+```python
+from agent_loop_contracts import RopeLedger, RopePolicy, apply_rope
+
+ledger = RopeLedger(RopePolicy())
+vector = [1.0, 0.5, -0.25, 2.0, 0.75, -1.5, 0.125, 3.0]
+# a decode chunk after a five token prefill sits at
+# absolute position 5; claiming the unrotated vector is
+# rotation at local index 0 and is refused as
+# local_index_rotation
+ledger.verify_token(0, "seq", 0, 5, vector, cache_offset=5,
+                    claimed_rotated=apply_rope(vector, 5))
+ledger.verify_finish(1, "seq", claimed_tokens=1,
+                     claimed_next_position=6)
+```
+
+`RopePolicy` declares the head and rotary dimensions, theta, the
+layout, the scaling mode and factor, a position cap, a per sequence
+token cap, whether the cache offset and the claimed rotated vector,
+cosines and sines, and angles are required, whether records may
+override theta, layout, or scaling, and whether settings pin per
+sequence. `check_rope` grades a recorded run from `rope_token` and
+`rope_finish` records, `rope_contract` packages the grading as a
+trajectory contract, and the CLI gains `rope trace.json` with
+geometry, scaling, cap, and requirement options. `rope_frequencies`,
+`rope_angles`, `rope_cos_sin`, `apply_rope`, `effective_position`,
+and `relative_angles` expose the arithmetic.
+
+Honest limits. These contracts grade recorded vectors and claims,
+not tensors inside a model. A consistent record can still come from
+a projection that was wrong before rotation, from the wrong layer
+or head, or from a cache whose stored keys were rotated under
+different settings than the ones declared here. The rotation
+convention is the declared one, so a stack using a different sign
+convention or a scaling rule this policy does not declare will be
+refused even when its own arithmetic is internally consistent.
+Nothing here runs a model, an attention kernel, or a KV cache.
+
+Seeded example, `python3 examples/rope.py`: rotating a decode token
+by its local index is refused by name, rotating at the absolute
+position is accepted with its arithmetic recomputed, and the seeded
+cases catch 45 of 45 planted breaks with 0 false positives on 12
+clean near misses, including a position exactly at the context cap,
+partial rotary pass through, linear and NTK scaling, and a zero
+vector. Synthetic by construction; they show the rules behave as
+stated, not how often real serving stacks misplace a position.
+
 ## CLI
 
 ```bash
@@ -3598,14 +3682,32 @@ agent-loop-contracts gradclip trace.json
                             [--no-pin-settings]
                             [--max-clip-rate X]
                             [--json]
+agent-loop-contracts rope trace.json
+                            [--head-dim N]
+                            [--rotary-dim N]
+                            [--theta X]
+                            [--layout interleaved|half_split]
+                            [--scaling-mode none|linear|ntk]
+                            [--scaling-factor X]
+                            [--max-position N]
+                            [--max-tokens-per-sequence N]
+                            [--require-cache-offset]
+                            [--require-claimed-rotated]
+                            [--require-claimed-cos-sin]
+                            [--require-claimed-angles]
+                            [--allow-theta-override]
+                            [--allow-layout-override]
+                            [--allow-scaling-override]
+                            [--no-pin-settings]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs forty faulty agents and
-thirty-four clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs forty-one faulty agents and
+thirty-five clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -3662,7 +3764,10 @@ choosing a tail token outside the nucleus and publishing the output
 as nucleus sampled, and a training loop clipping each
 parameter group to the cap on its own under uneven
 scale factors and publishing the step as globally
-clipped. A plain
+clipped, and a serving loop rotating a decode token by
+its local index instead of its absolute position after
+the cached prefix and publishing the output as position
+aware. A plain
 loop with no
 contracts is the baseline.
 
@@ -3670,11 +3775,11 @@ Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 40 of 40 faulty scenarios |
-| Faults detected | 40 of 40 (100%) |
-| Harm prevented | 40 of 40 (100%) |
-| Rollback verified | 40 of 40 detected runs (100%) |
-| False positives | 0 of 34 clean scenarios (0%) |
+| Baseline harm stood | 41 of 41 faulty scenarios |
+| Faults detected | 41 of 41 (100%) |
+| Harm prevented | 41 of 41 (100%) |
+| Rollback verified | 41 of 41 detected runs (100%) |
+| False positives | 0 of 35 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The

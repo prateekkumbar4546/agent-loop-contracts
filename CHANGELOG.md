@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.37.0, 2027-01-02
+
+Rotary position embedding contracts: the rotation
+recomputes from the absolute position, cache offset
+plus local index, under the declared theta, layout,
+and scaling, and a decode token rotated by its local
+index instead of its position in the sequence is
+refused by name.
+
+- `RopePolicy` declares the gate. Head and rotary
+  dimensions, theta, interleaved or half split layout,
+  none, linear, or NTK scaling with its factor, a
+  position cap, a per sequence token cap, required
+  cache offset and claimed rotated vector, cosines
+  and sines, and angles, theta, layout, and scaling
+  override permission, per sequence settings pinning,
+  and claim tolerance are declared switches. Policies
+  serialise with `to_dict` and `from_dict`, unknown
+  fields rejected, fingerprint verified against
+  contents.
+- `RopeLedger` is the live gate. `verify_token`
+  recomputes the per pair frequencies
+  `theta ** (-2i / rotary_dim)`, the angles as
+  effective position times frequency, and the rotated
+  vector under the declared layout, with dimensions
+  past the rotary dimension passing through unchanged.
+  Claimed rotated vector, angles, cosines, sines,
+  norm, and effective position recompute, and a
+  claimed rotation matching the local index, the
+  previous or next position, the reversed direction,
+  the other layout, or the unscaled position is named
+  as that specific mistake, as are swapped cosines
+  and sines and changed pass through dimensions.
+  Positions run consecutively from the declared cache
+  offset, so a gap, a repeat, or a position ignoring
+  the offset is refused, settings pin per sequence,
+  and `verify_finish` checks the claimed token count
+  and last and next positions against the recorded
+  cache length. The `audit_` variants run the same
+  checks without mutating anything.
+- `check_rope` grades a recorded run from `rope_token`
+  and `rope_finish` records, or an `action` field in
+  `args`, nested under `args["rope"]` or flat.
+  Findings name the failure: `local_index_rotation`,
+  `position_offset_ignored`,
+  `stale_position_rotation`,
+  `next_position_rotation`,
+  `rotation_direction_reversed`,
+  `layout_mismatch_rotation`,
+  `scaling_ignored_rotation`,
+  `pass_through_dims_changed`, `norm_not_preserved`,
+  `claimed_rotated_mismatch`, `position_gap`,
+  `position_regression`, `index_gap`,
+  `position_beyond_context`, `cache_offset_changed`,
+  `missing_cache_offset`, `theta_mismatch`,
+  `layout_mismatch`, `scaling_mismatch`,
+  `settings_changed`, `local_index_angles`,
+  `claimed_angles_mismatch`, `cos_sin_swapped`,
+  `claimed_cos_mismatch`, `claimed_sin_mismatch`,
+  `claimed_norm_mismatch`,
+  `scaling_ignored_effective_position`,
+  `claimed_effective_position_mismatch`,
+  `vector_length_mismatch`, `invalid_theta`,
+  `invalid_layout`, `invalid_scaling_mode`,
+  `invalid_scaling_factor`, `invalid_cache_offset`,
+  `sequence_finished`, `unknown_sequence`,
+  `claimed_tokens_mismatch`,
+  `claimed_last_position_mismatch`,
+  `claimed_next_position_mismatch`,
+  `missing_claimed_rotated`, `missing_claimed_angles`,
+  `missing_claimed_cos_sin`,
+  `token_capacity_exceeded`, `invalid_sequence_id`,
+  `invalid_index`, `invalid_position`,
+  `step_regression`, and `invalid_rope_record`.
+  `rope_contract` packages the grading as a trajectory
+  contract, and the CLI gains `rope trace.json` with
+  geometry, scaling, cap, and requirement options.
+  `rope_frequencies`, `rope_angles`, `rope_cos_sin`,
+  `apply_rope`, `effective_position`, and
+  `relative_angles` expose the arithmetic.
+- Seeded benchmark scenario
+  `rope-cache-offset-ignored` joins the fault
+  benchmark, now 41 faulty and 35 clean scenarios,
+  and the seeded rotary cases catch 45 of 45 planted
+  breaks with 0 false positives on 12 clean near
+  misses. Honest limits: recorded vectors and claims
+  are graded, not tensors inside a model; no model,
+  attention kernel, or KV cache ran, and a cache
+  rotated under different settings than declared is
+  invisible.
+
 ## 0.36.0, 2027-01-01
 
 Gradient clipping contracts: the total norm recomputes

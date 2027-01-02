@@ -36,6 +36,7 @@ Commands:
   paged-kv     grade a trace for paged KV block table rules
   sampling     grade a trace for sampling distribution rules
   gradclip     grade a trace for gradient clipping rules
+  rope         grade a trace for rotary position embedding rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -142,6 +143,11 @@ from .gradclip import (
     GradClipLedger,
     GradClipPolicy,
     check_gradclip,
+)
+from .rope import (
+    RopeLedger,
+    RopePolicy,
+    check_rope,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -1850,6 +1856,38 @@ def _gradclip(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _rope(trace_path, args) -> int:
+    policy = RopePolicy(
+        head_dim=args.head_dim,
+        rotary_dim=args.rotary_dim,
+        theta=args.theta,
+        layout=args.layout,
+        scaling_mode=args.scaling_mode,
+        scaling_factor=args.scaling_factor,
+        max_position=args.max_position,
+        max_tokens_per_sequence=(
+            args.max_tokens_per_sequence),
+        require_cache_offset=args.require_cache_offset,
+        require_claimed_rotated=(
+            args.require_claimed_rotated),
+        require_claimed_cos_sin=(
+            args.require_claimed_cos_sin),
+        require_claimed_angles=(
+            args.require_claimed_angles),
+        allow_theta_override=args.allow_theta_override,
+        allow_layout_override=args.allow_layout_override,
+        allow_scaling_override=(
+            args.allow_scaling_override),
+        pin_settings=not args.no_pin_settings)
+    report = check_rope(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -3117,6 +3155,69 @@ def main(argv=None) -> int:
     gradclip_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    rope_parser = sub.add_parser(
+        "rope",
+        help="grade a trace for rotary position "
+             "embedding rules",
+    )
+    rope_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    rope_parser.add_argument(
+        "--head-dim", type=int, default=8,
+        help="recorded vector length (default 8)")
+    rope_parser.add_argument(
+        "--rotary-dim", type=int,
+        help="leading dimensions that rotate "
+             "(default the full head)")
+    rope_parser.add_argument(
+        "--theta", type=float, default=10000.0,
+        help="frequency base (default 10000)")
+    rope_parser.add_argument(
+        "--layout", default="interleaved",
+        choices=["interleaved", "half_split"],
+        help="how dimensions pair up "
+             "(default interleaved)")
+    rope_parser.add_argument(
+        "--scaling-mode", default="none",
+        choices=["none", "linear", "ntk"],
+        help="long context scaling rule (default none)")
+    rope_parser.add_argument(
+        "--scaling-factor", type=float, default=1.0,
+        help="scaling factor (default 1)")
+    rope_parser.add_argument(
+        "--max-position", type=int,
+        help="cap the absolute position")
+    rope_parser.add_argument(
+        "--max-tokens-per-sequence", type=int,
+        help="cap tokens in one sequence")
+    rope_parser.add_argument(
+        "--require-cache-offset", action="store_true",
+        help="require the first token to declare its "
+             "cache offset")
+    rope_parser.add_argument(
+        "--require-claimed-rotated", action="store_true",
+        help="require a claimed rotated vector per token")
+    rope_parser.add_argument(
+        "--require-claimed-cos-sin", action="store_true",
+        help="require claimed cosines and sines per token")
+    rope_parser.add_argument(
+        "--require-claimed-angles", action="store_true",
+        help="require claimed angles per token")
+    rope_parser.add_argument(
+        "--allow-theta-override", action="store_true",
+        help="allow records to carry their own theta")
+    rope_parser.add_argument(
+        "--allow-layout-override", action="store_true",
+        help="allow records to carry their own layout")
+    rope_parser.add_argument(
+        "--allow-scaling-override", action="store_true",
+        help="allow records to carry their own scaling")
+    rope_parser.add_argument(
+        "--no-pin-settings", action="store_true",
+        help="allow settings to change mid sequence")
+    rope_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -3195,6 +3296,8 @@ def main(argv=None) -> int:
             return _sampling(args.trace, args)
         if args.command == "gradclip":
             return _gradclip(args.trace, args)
+        if args.command == "rope":
+            return _rope(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

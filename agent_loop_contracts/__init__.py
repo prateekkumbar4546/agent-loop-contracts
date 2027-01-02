@@ -548,6 +548,23 @@ from .gradclip import (
     seeded_gradclip_cases,
     total_norm,
 )
+from .rope import (
+    RopeDecision,
+    RopeFinding,
+    RopeLedger,
+    RopePolicy,
+    RopeReport,
+    apply_rope,
+    check_rope,
+    effective_position,
+    evaluate_rope,
+    relative_angles,
+    rope_angles,
+    rope_contract,
+    rope_cos_sin,
+    rope_frequencies,
+    seeded_rope_cases,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -579,7 +596,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.36.0"
+__version__ = "0.37.0"
 
 __all__ = [
     "__version__",
@@ -847,6 +864,21 @@ __all__ = [
     "scaled_group_norms",
     "seeded_gradclip_cases",
     "total_norm",
+    "RopeDecision",
+    "RopeFinding",
+    "RopeLedger",
+    "RopePolicy",
+    "RopeReport",
+    "apply_rope",
+    "check_rope",
+    "effective_position",
+    "evaluate_rope",
+    "relative_angles",
+    "rope_angles",
+    "rope_contract",
+    "rope_cos_sin",
+    "rope_frequencies",
+    "seeded_rope_cases",
     "SearchDecision",
     "SearchFinding",
     "SearchLedger",
