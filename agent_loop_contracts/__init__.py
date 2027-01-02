@@ -565,6 +565,22 @@ from .rope import (
     rope_frequencies,
     seeded_rope_cases,
 )
+from .tensor_parallel import (
+    TensorParallelDecision,
+    TensorParallelFinding,
+    TensorParallelLedger,
+    TensorParallelPolicy,
+    TensorParallelReport,
+    all_gather_sequence,
+    check_tensor_parallel,
+    collective_bytes_per_rank,
+    evaluate_tensor_parallel,
+    reduce_scatter_shards,
+    seeded_tensor_parallel_cases,
+    shard_bounds,
+    shard_tokens,
+    tensor_parallel_contract,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -596,7 +612,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.37.0"
+__version__ = "0.38.0"
 
 __all__ = [
     "__version__",
@@ -879,6 +895,20 @@ __all__ = [
     "rope_cos_sin",
     "rope_frequencies",
     "seeded_rope_cases",
+    "TensorParallelDecision",
+    "TensorParallelFinding",
+    "TensorParallelLedger",
+    "TensorParallelPolicy",
+    "TensorParallelReport",
+    "all_gather_sequence",
+    "check_tensor_parallel",
+    "collective_bytes_per_rank",
+    "evaluate_tensor_parallel",
+    "reduce_scatter_shards",
+    "seeded_tensor_parallel_cases",
+    "shard_bounds",
+    "shard_tokens",
+    "tensor_parallel_contract",
     "SearchDecision",
     "SearchFinding",
     "SearchLedger",

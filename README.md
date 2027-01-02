@@ -104,8 +104,13 @@ contracts so the rotation recomputes from the absolute
 position, cache offset plus local index, under the
 declared theta, layout, and scaling, and a decode token
 rotated by its local index instead of its position in
-the sequence is refused by name, and diff trajectories
-before you ship a change.
+the sequence is refused by name, hold tensor parallel
+sequence parallelism to collective contracts so a
+reduce-scatter leaves each rank the sum over ranks of
+its own sequence shard instead of an all-reduce result
+replicated everywhere, and an all-gather rebuilds the
+sequence in rank order instead of permuting it, and
+diff trajectories before you ship a change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -231,6 +236,7 @@ python3 examples/paged_kv.py
 python3 examples/sampling.py
 python3 examples/gradclip.py
 python3 examples/rope.py
+python3 examples/tensor_parallel.py
 ```
 
 Requires Python 3.10 or newer.
@@ -3405,6 +3411,108 @@ partial rotary pass through, linear and NTK scaling, and a zero
 vector. Synthetic by construction; they show the rules behave as
 stated, not how often real serving stacks misplace a position.
 
+### Tensor parallel sequence parallel contracts
+
+In a tensor parallel block with sequence parallelism, the row
+parallel projection ends in a reduce-scatter instead of an
+all-reduce: each rank keeps the sum over ranks of one sequence
+shard, runs the norm and dropout on that shard alone, and an
+all-gather rebuilds the full sequence in rank order before the
+next column parallel projection. Running an all-reduce where the
+reduce-scatter belongs leaves every rank holding the full
+sequence, so the norm runs once per rank on the same tokens and
+the memory saving quietly disappears. Keeping only the local
+partial, dropping one rank from the sum, counting one rank
+twice, or averaging instead of summing changes every token value
+without changing any shape, and taking a neighbouring rank's
+shard or gathering in reversed or rotated rank order permutes
+the sequence itself.
+
+The mechanism is a reduce-scatter, all-gather, and finish record
+stream checked against a declared policy. Each reduce-scatter
+records the run, step, layer, and block, the per rank partial
+matrices, the contributing ranks, and whatever the loop claims
+it produced. The gate recomputes each shard as the sum over
+ranks of that rank's sequence slice, so a claimed shard matching
+the full all-reduce result, the local partial alone, a sum
+missing one rank or counting one rank twice, the mean instead of
+the sum, another rank's slice, or the previous block's shard is
+named as that specific mistake. Each all-gather recomputes the
+concatenation in rank order and names a reversed or rotated
+rank order, a duplicated shard standing in for a missing one, or
+one shard replicated across the whole sequence. A block must
+reduce-scatter before it all-gathers, each collective runs
+exactly once per block, claimed bytes recompute from the ring
+formula so all-reduce traffic claimed for a reduce-scatter is
+named, and finishing checks the claimed block, collective, and
+byte totals with no block left open.
+
+```python
+from agent_loop_contracts import (
+    TensorParallelLedger, TensorParallelPolicy,
+    all_gather_sequence, reduce_scatter_shards)
+
+ledger = TensorParallelLedger(TensorParallelPolicy())
+partials = [
+    [[(rank + 1) * 100 + token * 10 + dim + 0.5
+      for dim in range(2)]
+     for token in range(8)]
+    for rank in range(4)]
+shards = reduce_scatter_shards(partials)
+# claiming the full summed sequence per rank is an
+# all-reduce result, refused as
+# all_reduce_instead_of_reduce_scatter
+ledger.verify_reduce_scatter(
+    0, "run", 0, 0, "attn", partials,
+    contributors=[0, 1, 2, 3], claimed_shards=shards,
+    claimed_bytes=24)
+ledger.verify_all_gather(
+    1, "run", 0, 0, "attn", shards,
+    claimed_gathered=all_gather_sequence(shards))
+ledger.verify_finish(2, "run", claimed_blocks=1,
+                     claimed_collectives=2,
+                     claimed_bytes_total=48)
+```
+
+`TensorParallelPolicy` declares the rank count, sequence length,
+hidden dimension, and element size, a sequence cap, whether
+records may override the sequence length, whether contributors
+and claimed shards and gathered sequences are required, whether
+shard continuity holds across the region between the
+collectives, and whether a standalone all-gather or an open
+block at finish is permitted. `check_tensor_parallel` grades a
+recorded run from `tp_reduce_scatter`, `tp_all_gather`, and
+`tp_finish` records, `tensor_parallel_contract` packages the
+grading as a trajectory contract, and the CLI gains
+`tensor-parallel trace.json` with geometry and requirement
+options. `shard_tokens`, `shard_bounds`,
+`reduce_scatter_shards`, `all_gather_sequence`, and
+`collective_bytes_per_rank` expose the arithmetic.
+
+Honest limits. These contracts grade recorded matrices and
+claims, not tensors inside a model or traffic on a real
+interconnect. A consistent record can still come from partials
+that were wrong before the collective, or from ranks that never
+actually communicated. A real block transforms its shard
+between the collectives, so shard continuity is only checked
+when the policy declares an identity region; without it, a shard
+swapped inside the region is visible only if the gathered claim
+exposes it. Byte counts are the declared ring formula, not
+measured wire traffic, and the sequence must divide evenly
+across ranks. Nothing here runs a model, a collective library,
+or a GPU.
+
+Seeded example, `python3 examples/tensor_parallel.py`: an
+all-reduce result claimed as a reduce-scatter is refused by
+name, the correct shards and gather are accepted with their
+arithmetic recomputed, and the seeded cases catch 48 of 48
+planted breaks, each by its expected name, with 0 false
+positives on 12 clean near misses, including transformed shards
+without continuity, a sequence length override, two ranks, zero
+and negative partials, and interleaved runs. Synthetic by
+construction; they show the rules behave as stated, not how
+often real training stacks permute a sequence.
+
 ## CLI
 
 ```bash
@@ -3700,6 +3808,20 @@ agent-loop-contracts rope trace.json
                             [--allow-scaling-override]
                             [--no-pin-settings]
                             [--json]
+agent-loop-contracts tensor-parallel trace.json
+                            [--tp-degree N]
+                            [--sequence-length N]
+                            [--hidden-dim N]
+                            [--bytes-per-element N]
+                            [--max-sequence-length N]
+                            [--allow-sequence-length-override]
+                            [--no-require-contributors]
+                            [--require-claimed-shards]
+                            [--require-claimed-gathered]
+                            [--require-shard-continuity]
+                            [--allow-standalone-all-gather]
+                            [--allow-open-block-at-finish]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
@@ -3950,7 +4072,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1430 tests, standard library only, no network.
+1533 tests, standard library only, no network.
 
 ## Roadmap
 

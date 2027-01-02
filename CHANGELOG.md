@@ -1,5 +1,106 @@
 # Changelog
 
+## 0.38.0, 2027-01-02
+
+Tensor parallel sequence parallel contracts: a
+reduce-scatter leaves each rank the sum over ranks
+of its own sequence shard instead of an all-reduce
+result replicated everywhere, and an all-gather
+rebuilds the sequence in rank order instead of
+permuting it.
+
+- `TensorParallelPolicy` declares the gate. Rank
+  count, sequence length, hidden dimension, and
+  element size, a sequence cap, sequence length
+  override permission, required contributors and
+  claimed shards and gathered sequences, optional
+  shard continuity across an identity region
+  between the collectives, standalone all-gather
+  and open block at finish permission, and claim
+  tolerance are declared switches. Policies
+  serialise with `to_dict` and `from_dict`, unknown
+  fields rejected, fingerprint verified against
+  contents.
+- `TensorParallelLedger` is the live gate.
+  `verify_reduce_scatter` recomputes each shard as
+  the sum over ranks of that rank's sequence slice
+  from the recorded per rank partials. A claimed
+  shard matching the full all-reduce result, the
+  local partial alone, a sum missing one rank or
+  counting one rank twice, the mean instead of the
+  sum, another rank's slice, or the previous
+  block's shard is named as that specific mistake,
+  and contributor completeness, claimed shard sums
+  and token counts, and ring byte claims checked
+  against the all-reduce and unsharded figures are
+  refused by name. `verify_all_gather` recomputes
+  the concatenation in rank order and names a
+  reversed or rotated rank order, a duplicated
+  shard standing in for a missing one, or one shard
+  replicated across the whole sequence, with shard
+  continuity held exactly when the policy declares
+  it. A block must reduce-scatter before it
+  all-gathers, each collective runs exactly once
+  per block, and `verify_finish` checks the claimed
+  block, collective, and byte totals with no block
+  left open. The `audit_` variants run the same
+  checks without mutating anything.
+- `check_tensor_parallel` grades a recorded run
+  from `tp_reduce_scatter`, `tp_all_gather`, and
+  `tp_finish` records, or an `action` field in
+  `args`, nested under `args["tensor_parallel"]` or
+  flat. Findings name the failure:
+  `all_reduce_instead_of_reduce_scatter`,
+  `own_partial_only`, `mean_instead_of_sum`,
+  `wrong_shard_slice`,
+  `missing_rank_contribution`,
+  `double_counted_rank`, `stale_shard`,
+  `claimed_shard_mismatch`, `partial_rank_count`,
+  `partial_shape`, `non_finite_partial`,
+  `missing_contributors`, `missing_contributor`,
+  `duplicate_contributor`, `unknown_contributor`,
+  `sequence_length_mismatch`,
+  `sequence_not_divisible`, `sequence_too_long`,
+  `claimed_shard_sum_mismatch`,
+  `claimed_shard_tokens_mismatch`,
+  `all_reduce_bytes_claimed`,
+  `unsharded_bytes_claimed`,
+  `claimed_bytes_mismatch`,
+  `missing_claimed_shards`,
+  `block_already_reduced`,
+  `all_gather_without_reduce_scatter`,
+  `block_identity_mismatch`,
+  `block_already_gathered`, `reversed_rank_order`,
+  `rotated_rank_order`,
+  `duplicated_shard_in_gather`,
+  `replicated_shard_gather`,
+  `claimed_gathered_mismatch`,
+  `claimed_gathered_shape`,
+  `missing_claimed_gathered`,
+  `claimed_gathered_sum_mismatch`,
+  `claimed_tokens_mismatch`, `shard_rank_swapped`,
+  `shard_changed_since_reduce_scatter`,
+  `shard_rank_count`, `non_finite_shard`,
+  `finish_with_open_block`, `unknown_run`,
+  `run_already_finished`, `run_finished`,
+  `claimed_blocks_mismatch`,
+  `claimed_collectives_mismatch`, and
+  `claimed_bytes_total_mismatch`.
+  `tensor_parallel_contract` packages the grading
+  as a trajectory contract, and the CLI gains
+  `tensor-parallel trace.json` with geometry and
+  requirement options. `shard_tokens`,
+  `shard_bounds`, `reduce_scatter_shards`,
+  `all_gather_sequence`, and
+  `collective_bytes_per_rank` expose the
+  arithmetic.
+- Seeded cases catch 48 of 48 planted breaks, each
+  by its expected name, with 0 false positives on
+  12 clean near misses. 46 new tests, 1533 total.
+  The README test count is corrected from a stale
+  1430 to the actual 1533, and the citation
+  version is brought from 0.36.0 to 0.38.0.
+
 ## 0.37.0, 2027-01-02
 
 Rotary position embedding contracts: the rotation

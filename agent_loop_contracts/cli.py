@@ -37,6 +37,7 @@ Commands:
   sampling     grade a trace for sampling distribution rules
   gradclip     grade a trace for gradient clipping rules
   rope         grade a trace for rotary position embedding rules
+  tensor-parallel grade a trace for tensor parallel sequence parallel rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -148,6 +149,10 @@ from .rope import (
     RopeLedger,
     RopePolicy,
     check_rope,
+)
+from .tensor_parallel import (
+    TensorParallelPolicy,
+    check_tensor_parallel,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -1888,6 +1893,37 @@ def _rope(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _tensor_parallel(trace_path, args) -> int:
+    policy = TensorParallelPolicy(
+        tp_degree=args.tp_degree,
+        sequence_length=args.sequence_length,
+        hidden_dim=args.hidden_dim,
+        bytes_per_element=args.bytes_per_element,
+        max_sequence_length=args.max_sequence_length,
+        allow_sequence_length_override=(
+            args.allow_sequence_length_override),
+        require_contributors=(
+            not args.no_require_contributors),
+        require_claimed_shards=(
+            args.require_claimed_shards),
+        require_claimed_gathered=(
+            args.require_claimed_gathered),
+        require_shard_continuity=(
+            args.require_shard_continuity),
+        allow_standalone_all_gather=(
+            args.allow_standalone_all_gather),
+        allow_open_block_at_finish=(
+            args.allow_open_block_at_finish))
+    report = check_tensor_parallel(
+        _load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -3218,6 +3254,70 @@ def main(argv=None) -> int:
     rope_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    tp_parser = sub.add_parser(
+        "tensor-parallel",
+        help="grade a trace for tensor parallel "
+             "sequence parallel rules",
+    )
+    tp_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    tp_parser.add_argument(
+        "--tp-degree", type=int, default=4,
+        help="tensor parallel rank count "
+             "(default 4)")
+    tp_parser.add_argument(
+        "--sequence-length", type=int, default=8,
+        help="declared full sequence length "
+             "(default 8)")
+    tp_parser.add_argument(
+        "--hidden-dim", type=int, default=2,
+        help="recorded row width (default 2)")
+    tp_parser.add_argument(
+        "--bytes-per-element", type=int, default=2,
+        help="element size behind byte claims "
+             "(default 2)")
+    tp_parser.add_argument(
+        "--max-sequence-length", type=int,
+        help="cap the sequence length")
+    tp_parser.add_argument(
+        "--allow-sequence-length-override",
+        action="store_true",
+        help="allow records to carry their own "
+             "sequence length")
+    tp_parser.add_argument(
+        "--no-require-contributors",
+        action="store_true",
+        help="do not require contributor ranks on "
+             "reduce-scatter records")
+    tp_parser.add_argument(
+        "--require-claimed-shards",
+        action="store_true",
+        help="require claimed shards per "
+             "reduce-scatter")
+    tp_parser.add_argument(
+        "--require-claimed-gathered",
+        action="store_true",
+        help="require the claimed gathered "
+             "sequence per all-gather")
+    tp_parser.add_argument(
+        "--require-shard-continuity",
+        action="store_true",
+        help="hold all-gather shards to the "
+             "reduce-scatter output exactly")
+    tp_parser.add_argument(
+        "--allow-standalone-all-gather",
+        action="store_true",
+        help="allow an all-gather with no "
+             "reduce-scatter on record")
+    tp_parser.add_argument(
+        "--allow-open-block-at-finish",
+        action="store_true",
+        help="allow finishing with a block still "
+             "awaiting its all-gather")
+    tp_parser.add_argument(
+        "--json", action="store_true",
+        help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -3298,6 +3398,8 @@ def main(argv=None) -> int:
             return _gradclip(args.trace, args)
         if args.command == "rope":
             return _rope(args.trace, args)
+        if args.command == "tensor-parallel":
+            return _tensor_parallel(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,
