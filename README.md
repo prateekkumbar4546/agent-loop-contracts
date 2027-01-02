@@ -93,8 +93,14 @@ recomputes from the recorded logits and settings in one
 declared filter order, a chosen token outside the kept
 set or a greedy draw that picks the second token is
 refused, and a recorded uniform variate falls in the
-chosen token's interval, and diff trajectories before
-you ship a change.
+chosen token's interval, hold gradient clipping to
+clipping contracts so the total norm recomputes from
+the recorded group norms after unscaling, one shared
+coefficient scales every group instead of each group
+clipping to the cap on its own, and a non-finite
+gradient skips the step instead of being clipped into
+the weights, and diff trajectories before you ship a
+change.
 
 Standard library only. No model calls, no network, no framework lock-in.
 If you can write your agent step as a Python function, you can put
@@ -218,6 +224,7 @@ python3 examples/adapter.py
 python3 examples/search_tree.py
 python3 examples/paged_kv.py
 python3 examples/sampling.py
+python3 examples/gradclip.py
 ```
 
 Requires Python 3.10 or newer.
@@ -3227,6 +3234,93 @@ uniform variate exactly on an interval boundary. Synthetic by
 construction; they show the rules behave as stated, not how often
 real samplers drift from their settings.
 
+
+### Gradient clipping contracts
+
+Global norm clipping is one line in most training loops and almost
+every way to get it wrong is silent. Clipping each parameter group
+to the cap on its own instead of scaling every group by one shared
+coefficient changes the direction of the update, not just its
+length, and the run still trains. Computing the total norm as the
+sum or the mean of the group norms clips steps that did not need
+clipping or lets oversized steps through. Clipping the loss scaled
+gradients before unscaling them divides the effective cap by the
+loss scale. A group dropped from the norm computation is never
+clipped at all, and a non-finite gradient that is clipped instead
+of skipping the step writes NaNs into the weights.
+
+The mechanism is a step and finish record stream checked against a
+declared policy. Each step records the gradient norm of every
+parameter group, the loss scale those norms were recorded under,
+and whatever the loop claims it did. The gate unscales the group
+norms by the loss scale, recomputes the total as the declared
+p-norm over groups (quadrature for p of 2, the sum for p of 1, the
+largest group for p of infinity), and recomputes the coefficient
+as `min(1, max_norm / (total + eps))`. Claimed total norm,
+coefficient, post clip norm, and clipped flag all recompute, and
+per group post clip norms must all carry the same scale factor,
+which is what makes the clipping global. A claimed total that
+matches the loss scaled total or the previous step's total is
+named as scaled or stale. A step with a non-finite group norm
+must be recorded as skipped, with no clip claims attached. Steps
+for one run carry consecutive indices from zero, the declared
+group set and any settings override are pinned, and finishing
+checks the claimed step, clipped, and skipped counts, the clip
+rate, and a declared clip rate cap.
+
+```python
+from agent_loop_contracts import GradClipLedger, GradClipPolicy
+
+ledger = GradClipLedger(GradClipPolicy())
+groups = {"embed": 3.0, "blocks": 4.0}
+# total norm 5 against a cap of 1 means one shared
+# coefficient of about 0.2, so the groups land at 0.6
+# and 0.8; landing both at 1.0 is per group clipping
+# and is refused as nonuniform_group_scaling
+ledger.verify_step(0, "run", 0, groups,
+                   claimed_total_norm=5.0,
+                   claimed_coefficient=0.2,
+                   claimed_post_norm=1.0,
+                   claimed_clipped=True,
+                   claimed_group_post_norms={
+                       "embed": 0.6, "blocks": 0.8})
+ledger.verify_finish(1, "run", claimed_steps=1,
+                     claimed_clipped_steps=1)
+```
+
+`GradClipPolicy` declares the cap, the norm type, epsilon, the
+expected group set, group and step caps, whether claimed total,
+coefficient, post norm, and per group post norms are required,
+whether non-finite steps may be skipped, whether records may
+override the cap or norm type, whether settings pin per run, and a
+clip rate cap. `check_gradclip` grades a recorded run from
+`gradclip_step` and `gradclip_finish` records, `gradclip_contract`
+packages the grading as a trajectory contract, and the CLI gains
+`gradclip trace.json` with cap, norm type, group, requirement, and
+clip rate options. `total_norm`, `clip_coefficient`,
+`post_clip_norm`, and `scaled_group_norms` expose the arithmetic.
+
+Honest limits. These contracts grade recorded group norms and
+claims, not tensors. A consistent record can still come from
+gradients computed on the wrong batch or loss, and a group missing
+from both the record and the declared group set is invisible,
+which is why the declared set matters. The coefficient convention
+is the declared one above; a stack that clips by value or per
+group on purpose will be refused even when its own arithmetic is
+internally consistent. Nothing here runs a trainer or a backward
+pass, and whether the optimiser then applied the clipped
+gradients is outside the record.
+
+Seeded example, `python3 examples/gradclip.py`: clipping each
+group to the cap on its own is refused by name, the shared
+coefficient is accepted with its arithmetic recomputed, and the
+seeded cases catch 42 of 42 planted breaks with 0 false positives
+on 12 clean near misses, including a total exactly at the cap, zero
+gradients, loss scale unscaling, a skipped non-finite step, and a
+clip rate exactly at its cap. Synthetic by construction; they show
+the rules behave as stated, not how often real training loops
+misclip.
+
 ## CLI
 
 ```bash
@@ -3487,14 +3581,31 @@ agent-loop-contracts sampling trace.json
                             [--no-pin-settings]
                             [--pinned-model-id ID]
                             [--json]
+agent-loop-contracts gradclip trace.json
+                            [--max-norm X]
+                            [--norm-type 1|2|inf]
+                            [--eps X]
+                            [--expected-groups a,b]
+                            [--max-groups N]
+                            [--max-steps-per-run N]
+                            [--require-claimed-total-norm]
+                            [--require-claimed-coefficient]
+                            [--require-claimed-post-norm]
+                            [--require-per-group-post]
+                            [--no-nonfinite-skip]
+                            [--allow-max-norm-override]
+                            [--allow-norm-type-override]
+                            [--no-pin-settings]
+                            [--max-clip-rate X]
+                            [--json]
 ```
 
 Traces come from `result.trace()`, a JSON serialisable dict.
 
 ## Benchmark
 
-`agent-loop-contracts bench` runs thirty-nine faulty agents and
-thirty-three clean agents. Each faulty agent plants one known fault: negative
+`agent-loop-contracts bench` runs forty faulty agents and
+thirty-four clean agents. Each faulty agent plants one known fault: negative
 balance, missing receipt, token overrun, cost overrun, repeated tool,
 ship before pay, unapproved delete, state type corruption, progress
 regression, a per-tool cap breach, a duplicate charge under one
@@ -3548,7 +3659,10 @@ a fork inside the shared partly filled last KV block with no
 copy-on-write split and publishing the result as prefix safe, and a
 serving loop declaring top-p 0.64, which keeps only the top token,
 choosing a tail token outside the nucleus and publishing the output
-as nucleus sampled. A plain
+as nucleus sampled, and a training loop clipping each
+parameter group to the cap on its own under uneven
+scale factors and publishing the step as globally
+clipped. A plain
 loop with no
 contracts is the baseline.
 
@@ -3556,11 +3670,11 @@ Measured on this checkout:
 
 | Metric | Result |
 |---|---|
-| Baseline harm stood | 39 of 39 faulty scenarios |
-| Faults detected | 39 of 39 (100%) |
-| Harm prevented | 39 of 39 (100%) |
-| Rollback verified | 39 of 39 detected runs (100%) |
-| False positives | 0 of 33 clean scenarios (0%) |
+| Baseline harm stood | 40 of 40 faulty scenarios |
+| Faults detected | 40 of 40 (100%) |
+| Harm prevented | 40 of 40 (100%) |
+| Rollback verified | 40 of 40 detected runs (100%) |
+| False positives | 0 of 34 clean scenarios (0%) |
 
 Read those numbers honestly. The faults are synthetic and seeded, the
 agents are deterministic functions, and no real model is involved. The
@@ -3715,6 +3829,11 @@ for evals on your own workload. The benchmark code is in
   tokens, not the model behind the logits. Without a full
   vocabulary record, missing candidates are invisible, and the
   declared filter order must match the serving stack being graded.
+- Gradient clipping contracts grade recorded group norms and
+  claims, not tensors. A group missing from both the record and
+  the declared group set is invisible, the coefficient convention
+  must match the training loop being graded, and whether the
+  optimiser applied the clipped gradients is outside the record.
 - Stall detection grades the contracted state. A loop that cycles
   through state kept outside that dict, or that makes progress no
   key records, can look stalled or clean for the wrong reason. Name
@@ -3726,7 +3845,7 @@ for evals on your own workload. The benchmark code is in
 python3 -m unittest discover -s tests
 ```
 
-1369 tests, standard library only, no network.
+1430 tests, standard library only, no network.
 
 ## Roadmap
 
@@ -3745,7 +3864,7 @@ If this software helps your work, please cite it:
 @software{agentloopcontracts2026,
   author = {Kumbar, Prateek Kumar},
   title = {agent-loop-contracts: contracts for agent loops},
-  version = {0.35.0},
+  version = {0.36.0},
   year = {2026},
   url = {https://github.com/prateekkumbar4546/agent-loop-contracts}
 }

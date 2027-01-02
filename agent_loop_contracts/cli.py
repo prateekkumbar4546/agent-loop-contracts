@@ -35,6 +35,7 @@ Commands:
   search-tree  grade a trace for tree search rules
   paged-kv     grade a trace for paged KV block table rules
   sampling     grade a trace for sampling distribution rules
+  gradclip     grade a trace for gradient clipping rules
 
 The demo also fuzzes a seed state against a forbidden-state oracle
 to show a contract gap and its shrunk reproducer.
@@ -136,6 +137,11 @@ from .sampling import (
     SamplingLedger,
     SamplingPolicy,
     check_sampling,
+)
+from .gradclip import (
+    GradClipLedger,
+    GradClipPolicy,
+    check_gradclip,
 )
 from .reward_drift import (
     RewardDriftLedger,
@@ -1810,6 +1816,40 @@ def _sampling(trace_path, args) -> int:
     return 0 if report.ok else 1
 
 
+def _gradclip(trace_path, args) -> int:
+    groups = tuple(
+        part.strip() for part in args.expected_groups.split(",")
+        if part.strip()) if args.expected_groups else ()
+    policy = GradClipPolicy(
+        max_norm=args.max_norm,
+        norm_type=args.norm_type,
+        eps=args.eps,
+        expected_groups=groups,
+        max_groups=args.max_groups,
+        max_steps_per_run=args.max_steps_per_run,
+        require_claimed_total_norm=(
+            args.require_claimed_total_norm),
+        require_claimed_coefficient=(
+            args.require_claimed_coefficient),
+        require_claimed_post_norm=(
+            args.require_claimed_post_norm),
+        require_per_group_post=args.require_per_group_post,
+        allow_nonfinite_skip=not args.no_nonfinite_skip,
+        allow_max_norm_override=(
+            args.allow_max_norm_override),
+        allow_norm_type_override=(
+            args.allow_norm_type_override),
+        pin_settings=not args.no_pin_settings,
+        max_clip_rate=args.max_clip_rate)
+    report = check_gradclip(_load_json(trace_path), policy)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2,
+                         sort_keys=True))
+    else:
+        print(report.summary())
+    return 0 if report.ok else 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-contracts",
@@ -3017,6 +3057,66 @@ def main(argv=None) -> int:
     sampling_parser.add_argument(
         "--json", action="store_true", help="print JSON")
 
+    gradclip_parser = sub.add_parser(
+        "gradclip",
+        help="grade a trace for gradient clipping rules",
+    )
+    gradclip_parser.add_argument(
+        "trace", help="path to a trace JSON file")
+    gradclip_parser.add_argument(
+        "--max-norm", type=float, default=1.0,
+        help="cap on the total gradient norm (default 1)")
+    gradclip_parser.add_argument(
+        "--norm-type", default="2",
+        help="p for the total norm: 1, 2, or inf "
+             "(default 2)")
+    gradclip_parser.add_argument(
+        "--eps", type=float, default=1e-6,
+        help="coefficient stabiliser (default 1e-6)")
+    gradclip_parser.add_argument(
+        "--expected-groups", default="",
+        help="comma separated parameter groups every "
+             "step must record")
+    gradclip_parser.add_argument(
+        "--max-groups", type=int,
+        help="cap recorded groups per step")
+    gradclip_parser.add_argument(
+        "--max-steps-per-run", type=int,
+        help="cap steps in one run")
+    gradclip_parser.add_argument(
+        "--require-claimed-total-norm",
+        action="store_true",
+        help="require a claimed total norm per step")
+    gradclip_parser.add_argument(
+        "--require-claimed-coefficient",
+        action="store_true",
+        help="require a claimed coefficient per step")
+    gradclip_parser.add_argument(
+        "--require-claimed-post-norm",
+        action="store_true",
+        help="require a claimed post clip norm per step")
+    gradclip_parser.add_argument(
+        "--require-per-group-post", action="store_true",
+        help="require claimed per group post clip norms")
+    gradclip_parser.add_argument(
+        "--no-nonfinite-skip", action="store_true",
+        help="refuse non-finite gradients outright "
+             "instead of allowing a skipped step")
+    gradclip_parser.add_argument(
+        "--allow-max-norm-override", action="store_true",
+        help="allow records to carry their own max norm")
+    gradclip_parser.add_argument(
+        "--allow-norm-type-override", action="store_true",
+        help="allow records to carry their own norm type")
+    gradclip_parser.add_argument(
+        "--no-pin-settings", action="store_true",
+        help="allow settings to change mid run")
+    gradclip_parser.add_argument(
+        "--max-clip-rate", type=float,
+        help="cap the share of clipped steps at finish")
+    gradclip_parser.add_argument(
+        "--json", action="store_true", help="print JSON")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -3093,6 +3193,8 @@ def main(argv=None) -> int:
             return _paged_kv(args.trace, args)
         if args.command == "sampling":
             return _sampling(args.trace, args)
+        if args.command == "gradclip":
+            return _gradclip(args.trace, args)
         if args.command == "effects":
             return _effects(
                 args.trace,

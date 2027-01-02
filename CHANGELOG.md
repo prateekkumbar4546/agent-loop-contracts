@@ -1,5 +1,89 @@
 # Changelog
 
+## 0.36.0, 2027-01-01
+
+Gradient clipping contracts: the total norm recomputes
+from the recorded group norms after loss scale
+unscaling, one shared coefficient scales every group
+instead of each group clipping to the cap on its own,
+and a non-finite gradient skips the step instead of
+being clipped into the weights.
+
+- `GradClipPolicy` declares the gate. The cap and norm
+  type, epsilon, the expected group set, group and
+  step caps, required claimed total, coefficient, post
+  norm, and per group post norms, non-finite skip
+  permission, cap and norm type override permission,
+  per run settings pinning, a clip rate cap, and claim
+  tolerance are declared switches. Policies serialise
+  with `to_dict` and `from_dict`, unknown fields
+  rejected, fingerprint verified against contents.
+- `GradClipLedger` is the live gate. `verify_step`
+  unscales the recorded group norms by the loss scale,
+  recomputes the total as the declared p-norm over
+  groups, and recomputes the coefficient as
+  `min(1, max_norm / (total + eps))`. Claimed total
+  norm, coefficient, post clip norm, and clipped flag
+  recompute, with a claimed total matching the loss
+  scaled total or the previous step's total named as
+  scaled or stale. Per group post clip norms must all
+  carry one shared scale factor, so per group clipping
+  is refused by name. A non-finite group norm must be
+  recorded as a skipped step with no clip claims, a
+  declared group set names dropped or unexpected
+  groups, steps run consecutively from zero, settings
+  pin per run, and `verify_finish` checks the claimed
+  step, clipped, and skipped counts, the clip rate,
+  and the declared clip rate cap. The `audit_`
+  variants run the same checks without mutating
+  anything.
+- `check_gradclip` grades a recorded run from
+  `gradclip_step` and `gradclip_finish` records, or an
+  `action` field in `args`, nested under
+  `args["gradclip"]` or flat. Findings name the
+  failure: `claimed_total_norm_mismatch`,
+  `scaled_total_norm_claimed`,
+  `stale_total_norm_claimed`, `clip_not_applied`,
+  `clip_applied_when_not_needed`,
+  `claimed_coefficient_mismatch`,
+  `coefficient_above_one`, `post_norm_above_max`,
+  `claimed_post_norm_mismatch`,
+  `nonuniform_group_scaling`,
+  `claimed_group_post_mismatch`, `group_post_missing`,
+  `group_post_unexpected`, `missing_group`,
+  `unexpected_group`, `nonfinite_not_skipped`,
+  `nonfinite_gradient`, `skipped_without_nonfinite`,
+  `claims_on_skipped_step`, `missing_claimed_total_norm`,
+  `missing_claimed_coefficient`,
+  `missing_claimed_post_norm`, `missing_per_group_post`,
+  `max_norm_mismatch`, `norm_type_mismatch`,
+  `settings_changed`, `invalid_loss_scale`,
+  `negative_group_norm`, `empty_groups`,
+  `group_capacity_exceeded`, `step_capacity_exceeded`,
+  `step_gap`, `run_finished`, `unknown_run`,
+  `claimed_steps_mismatch`,
+  `claimed_clipped_steps_mismatch`,
+  `claimed_skipped_steps_mismatch`,
+  `claimed_clip_rate_mismatch`, `clip_rate_exceeded`,
+  `invalid_run_id`, `invalid_step`, `invalid_max_norm`,
+  `invalid_norm_type`, `invalid_group_name`,
+  `step_regression`, and `invalid_gradclip_record`.
+  `gradclip_contract` packages the grading as a
+  trajectory contract, and the CLI gains
+  `gradclip trace.json` with cap, norm type, group,
+  requirement, and clip rate options. `total_norm`,
+  `clip_coefficient`, `post_clip_norm`, and
+  `scaled_group_norms` expose the arithmetic.
+- Seeded benchmark scenario
+  `gradclip-per-group-clipping` joins the fault
+  benchmark, now 40 faulty and 34 clean scenarios,
+  and the seeded clipping cases catch 42 of 42 planted
+  breaks with 0 false positives on 12 clean near
+  misses. Honest limits: recorded group norms and
+  claims are graded, not tensors; no trainer or
+  backward pass ran, and a group missing from both
+  the record and the declared set is invisible.
+
 ## 0.35.0, 2027-01-01
 
 Sampling contracts: the kept set recomputes from the

@@ -533,6 +533,21 @@ from .sampling import (
     seeded_sampling_cases,
     softmax_probabilities,
 )
+from .gradclip import (
+    GradClipDecision,
+    GradClipFinding,
+    GradClipLedger,
+    GradClipPolicy,
+    GradClipReport,
+    check_gradclip,
+    clip_coefficient,
+    evaluate_gradclip,
+    gradclip_contract,
+    post_clip_norm,
+    scaled_group_norms,
+    seeded_gradclip_cases,
+    total_norm,
+)
 from .speculative import (
     SpeculativeDecision,
     SpeculativeFinding,
@@ -564,7 +579,7 @@ from .runtime import (
     run_loop,
 )
 
-__version__ = "0.35.0"
+__version__ = "0.36.0"
 
 __all__ = [
     "__version__",
@@ -819,6 +834,19 @@ __all__ = [
     "sampling_contract",
     "seeded_sampling_cases",
     "softmax_probabilities",
+    "GradClipDecision",
+    "GradClipFinding",
+    "GradClipLedger",
+    "GradClipPolicy",
+    "GradClipReport",
+    "check_gradclip",
+    "clip_coefficient",
+    "evaluate_gradclip",
+    "gradclip_contract",
+    "post_clip_norm",
+    "scaled_group_norms",
+    "seeded_gradclip_cases",
+    "total_norm",
     "SearchDecision",
     "SearchFinding",
     "SearchLedger",

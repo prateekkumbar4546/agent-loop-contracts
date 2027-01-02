@@ -60,6 +60,7 @@ from .reward_drift import RewardDriftPolicy, reward_drift_contract
 from .search_tree import SearchPolicy, search_tree_contract
 from .paged_kv import PagedKvPolicy, paged_kv_contract
 from .sampling import SamplingPolicy, sampling_contract
+from .gradclip import GradClipPolicy, gradclip_contract
 from .stall import no_state_cycle
 from .runtime import LoopConfig, LoopRunner, StepOutcome
 
@@ -1946,6 +1947,57 @@ def scenarios() -> list:
         )
     )
 
+    # 40. A training loop clips each parameter group to
+    # the cap on its own, so embed 3.0 and blocks 4.0
+    # both land at 1.0 under uneven scale factors, and
+    # publishes the step as globally clipped. The clean
+    # loop applies one shared coefficient of about 0.2.
+    gradclip_policy = GradClipPolicy()
+
+    def gradclip_steps(group_post):
+        plan = [
+            ("gradclip_step",
+             {"at": 0, "run_id": "run", "step": 0,
+              "group_norms": {"embed": 3.0, "blocks": 4.0},
+              "claimed_total_norm": 5.0,
+              "claimed_coefficient": 0.2,
+              "claimed_post_norm": 1.0,
+              "claimed_clipped": True,
+              "claimed_group_post_norms": group_post}),
+            ("publish", {"run": "run"}),
+        ]
+
+        def step(state, i):
+            tool, args = plan[i]
+            done = i == len(plan) - 1
+            if done:
+                state["per_group_clipped_published"] = True
+            return StepOutcome(state, tool=tool, args=args,
+                               tokens=10, done=done)
+        return step
+
+    out.append(
+        Scenario(
+            name="gradclip-per-group-clipping",
+            fault="training loop clips each parameter "
+            "group to the cap on its own under uneven "
+            "scale factors and publishes the step as "
+            "globally clipped",
+            initial_state={
+                "per_group_clipped_published": False},
+            faulty_step=gradclip_steps(
+                {"embed": 1.0, "blocks": 1.0}),
+            clean_step=gradclip_steps(
+                {"embed": 0.6, "blocks": 0.8}),
+            config=LoopConfig(
+                trajectory_contracts=[
+                    gradclip_contract(gradclip_policy)]
+            ),
+            harm=lambda s, r: bool(
+                s.get("per_group_clipped_published")),
+        )
+    )
+
     return out
 
 
@@ -1983,6 +2035,7 @@ CLEAN_SCENARIO_NAMES = (
     "search-tree-loser-chosen",
     "paged-kv-shared-block-written",
     "sampling-tail-token-chosen",
+    "gradclip-per-group-clipping",
 )
 
 
